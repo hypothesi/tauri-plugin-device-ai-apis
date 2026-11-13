@@ -490,16 +490,30 @@ private func buildPerceptionTools(
     return result
 }
 
-/// Create a LanguageModelSession with optional system prompt, tools, and target.
+private func makeSystemLanguageModel(
+    modelTarget: String? = nil,
+    useCase: String? = nil
+) -> SystemLanguageModel {
+    let normalizedUseCase = (useCase ?? "").lowercased()
+    let normalizedTarget = (modelTarget ?? "").lowercased()
+    let resolvedUseCase: SystemLanguageModel.UseCase =
+        (normalizedUseCase == "contenttagging" || normalizedTarget == "content-tagging" || normalizedTarget == "contenttagging")
+        ? .contentTagging
+        : .general
+    return SystemLanguageModel(useCase: resolvedUseCase, guardrails: .default)
+}
+
+/// Create a LanguageModelSession with optional system prompt, tools, target, and use case.
 private func makeSession(
     systemPrompt: String?,
     temperature: Double?,
     maxTokens: Int?,
     seed: UInt64?,
     modelTarget: String? = nil,
+    useCase: String? = nil,
     tools: [any FoundationModels.Tool] = []
 ) -> LanguageModelSession {
-    let model = SystemLanguageModel(guardrails: .default)
+    let model = makeSystemLanguageModel(modelTarget: modelTarget, useCase: useCase)
     let instructions: String? = (systemPrompt?.isEmpty == false) ? systemPrompt : nil
     return LanguageModelSession(
         model: model,
@@ -553,6 +567,7 @@ private struct GenerateOptionsDTO: Decodable {
     let images: [ImageSourceDTO]?
     let responseSchema: AnyCodableDTO?
     let modelTarget: String?
+    let useCase: String?
     let tools: [ToolDTO]?
     let toolChoice: String?
     let maxToolCalls: Int?
@@ -564,12 +579,13 @@ private struct GenerateOptionsDTO: Decodable {
     let seed: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case prompt, images, responseSchema, modelTarget, tools, toolChoice, maxToolCalls, systemPrompt, temperature, maxTokens, topP, topK, seed
+        case prompt, images, responseSchema, modelTarget, useCase, tools, toolChoice, maxToolCalls, systemPrompt, temperature, maxTokens, topP, topK, seed
     }
 }
 
 private struct SessionOptionsDTO: Decodable {
     let modelTarget: String?
+    let useCase: String?
     let tools: [ToolDTO]?
     let toolChoice: String?
     let maxToolCalls: Int?
@@ -578,7 +594,7 @@ private struct SessionOptionsDTO: Decodable {
     let maxTokens: Int?
 
     enum CodingKeys: String, CodingKey {
-        case modelTarget, tools, toolChoice, maxToolCalls, systemPrompt, temperature, maxTokens
+        case modelTarget, useCase, tools, toolChoice, maxToolCalls, systemPrompt, temperature, maxTokens
     }
 }
 
@@ -738,6 +754,12 @@ public func getModelInfo() -> UnsafeMutablePointer<CChar>? {
             onDevice: true
         ),
         ModelTargetInfoDTO(
+            id: "content-tagging",
+            name: "Apple Foundation Models (Content Tagging)",
+            contextWindow: 4096,
+            onDevice: true
+        ),
+        ModelTargetInfoDTO(
             id: "private-cloud-compute",
             name: "Apple Foundation Models (Private Cloud Compute)",
             contextWindow: 32768,
@@ -802,6 +824,7 @@ public func generate(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointe
                 maxTokens: opts.maxTokens,
                 seed: opts.seed,
                 modelTarget: opts.modelTarget,
+                useCase: opts.useCase,
                 tools: perceptionTools
             )
             let genOpts = makeGenerationOptions(
@@ -891,6 +914,7 @@ public func generateStream(
                 maxTokens: opts.maxTokens,
                 seed: opts.seed,
                 modelTarget: opts.modelTarget,
+                useCase: opts.useCase,
                 tools: perceptionTools
             )
             let genOpts = makeGenerationOptions(
@@ -986,7 +1010,9 @@ public func createSession(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutableP
         systemPrompt: opts.systemPrompt,
         temperature: opts.temperature,
         maxTokens: opts.maxTokens,
-        seed: nil
+        seed: nil,
+        modelTarget: opts.modelTarget,
+        useCase: opts.useCase
     )
     SessionStore.shared.store(session, id: sessionID)
 

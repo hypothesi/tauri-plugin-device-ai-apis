@@ -526,6 +526,11 @@ export interface LlmToolCall {
 }
 
 /**
+ * Use case specialization for the language model (e.g. Apple FoundationModels).
+ */
+export type LlmUseCase = "general" | "contentTagging";
+
+/**
  * Options for text generation.
  */
 export interface LlmGenerateOptions {
@@ -535,8 +540,10 @@ export interface LlmGenerateOptions {
   images?: ImageSource[];
   /** Optional JSON schema (object or string) constraining structured output. */
   responseSchema?: Record<string, unknown> | string;
-  /** Optional model target architecture (e.g. "system", "private-cloud-compute"). */
-  modelTarget?: "system" | "private-cloud-compute" | string;
+  /** Optional model target architecture (e.g. "system", "content-tagging", "private-cloud-compute"). */
+  modelTarget?: "system" | "content-tagging" | "private-cloud-compute" | string;
+  /** Optional model use case specialization (e.g. "general", "contentTagging"). */
+  useCase?: LlmUseCase;
   /** Optional tools available to the model. */
   tools?: LlmTool[];
   /** Tool calling mode (auto, required, none). */
@@ -603,8 +610,10 @@ export type LlmStreamEvent =
  * Options for creating a multi-turn session.
  */
 export interface LlmSessionOptions {
-  /** Optional model target architecture (e.g. "system", "private-cloud-compute"). */
-  modelTarget?: "system" | "private-cloud-compute" | string;
+  /** Optional model target architecture (e.g. "system", "content-tagging", "private-cloud-compute"). */
+  modelTarget?: "system" | "content-tagging" | "private-cloud-compute" | string;
+  /** Optional model use case specialization (e.g. "general", "contentTagging"). */
+  useCase?: LlmUseCase;
   /** Optional tools available for this session. */
   tools?: LlmTool[];
   /** Tool calling mode (auto, required, none). */

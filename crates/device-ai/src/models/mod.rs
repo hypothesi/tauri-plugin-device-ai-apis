@@ -905,6 +905,16 @@ pub struct LlmToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// Use case specialization for the language model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LlmUseCase {
+    /// General-purpose text generation and reasoning.
+    General,
+    /// Specialized adapter for content tagging and classification.
+    ContentTagging,
+}
+
 /// Options for language model text generation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -917,9 +927,12 @@ pub struct LlmGenerateOptions {
     /// Optional JSON schema constraining structured output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_schema: Option<serde_json::Value>,
-    /// Optional model target architecture (e.g., "system", "private-cloud-compute").
+    /// Optional model target architecture (e.g., "system", "content-tagging", "private-cloud-compute").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_target: Option<String>,
+    /// Optional model use case specialization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_case: Option<LlmUseCase>,
     /// Optional perception or custom tools enabled for generation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<LlmTool>>,
@@ -957,6 +970,7 @@ impl LlmGenerateOptions {
             images: None,
             response_schema: None,
             model_target: None,
+            use_case: None,
             tools: None,
             tool_choice: None,
             max_tool_calls: None,
@@ -989,9 +1003,15 @@ impl LlmGenerateOptions {
         self
     }
 
-    /// Set the model target (e.g., "system", "private-cloud-compute").
+    /// Set the model target (e.g., "system", "content-tagging", "private-cloud-compute").
     pub fn model_target(mut self, model_target: impl Into<String>) -> Self {
         self.model_target = Some(model_target.into());
+        self
+    }
+
+    /// Set the model use case specialization.
+    pub fn use_case(mut self, use_case: LlmUseCase) -> Self {
+        self.use_case = Some(use_case);
         self
     }
 
@@ -1141,9 +1161,12 @@ pub enum LlmStreamEvent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmSessionOptions {
-    /// Optional model target architecture (e.g., "system", "private-cloud-compute").
+    /// Optional model target architecture (e.g., "system", "content-tagging", "private-cloud-compute").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_target: Option<String>,
+    /// Optional model use case specialization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_case: Option<LlmUseCase>,
     /// Optional perception or custom tools enabled for the session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<LlmTool>>,
@@ -1170,9 +1193,15 @@ impl LlmSessionOptions {
         Self::default()
     }
 
-    /// Set the model target (e.g., "system", "private-cloud-compute").
+    /// Set the model target (e.g., "system", "content-tagging", "private-cloud-compute").
     pub fn model_target(mut self, model_target: impl Into<String>) -> Self {
         self.model_target = Some(model_target.into());
+        self
+    }
+
+    /// Set the model use case specialization.
+    pub fn use_case(mut self, use_case: LlmUseCase) -> Self {
+        self.use_case = Some(use_case);
         self
     }
 
@@ -1773,6 +1802,7 @@ mod tests {
             images: None,
             response_schema: None,
             model_target: None,
+            use_case: None,
             tools: None,
             tool_choice: None,
             max_tool_calls: None,
@@ -2038,5 +2068,29 @@ mod tests {
         };
         let se_json = serde_json::to_string(&stream_event).unwrap();
         assert!(se_json.contains("\"type\":\"toolCall\""));
+    }
+
+    #[test]
+    fn test_llm_use_case_and_model_target_serialization() {
+        let gen_opts = LlmGenerateOptions::new("Tag this article")
+            .model_target("content-tagging")
+            .use_case(LlmUseCase::ContentTagging);
+
+        let gen_json = serde_json::to_string(&gen_opts).unwrap();
+        assert!(gen_json.contains("\"modelTarget\":\"content-tagging\""));
+        assert!(gen_json.contains("\"useCase\":\"contentTagging\""));
+
+        let decoded_gen: LlmGenerateOptions = serde_json::from_str(&gen_json).unwrap();
+        assert_eq!(decoded_gen.use_case, Some(LlmUseCase::ContentTagging));
+        assert_eq!(decoded_gen.model_target.as_deref(), Some("content-tagging"));
+
+        let sess_opts = LlmSessionOptions::new()
+            .model_target("system")
+            .use_case(LlmUseCase::General);
+        let sess_json = serde_json::to_string(&sess_opts).unwrap();
+        assert!(sess_json.contains("\"useCase\":\"general\""));
+
+        let decoded_sess: LlmSessionOptions = serde_json::from_str(&sess_json).unwrap();
+        assert_eq!(decoded_sess.use_case, Some(LlmUseCase::General));
     }
 }

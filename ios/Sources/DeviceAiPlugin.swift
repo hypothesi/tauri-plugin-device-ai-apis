@@ -206,6 +206,7 @@ class LlmGenerateOptionsInner: Decodable {
     let images: [ImageSourceArgs]?
     let responseSchema: AnyCodableDTO?
     let modelTarget: String?
+    let useCase: String?
     let tools: [ToolArgs]?
     let toolChoice: String?
     let maxToolCalls: Int?
@@ -223,6 +224,7 @@ class LlmGenerateArgs: Decodable {
 
 class LlmSessionOptionsInner: Decodable {
     let modelTarget: String?
+    let useCase: String?
     let tools: [ToolArgs]?
     let toolChoice: String?
     let maxToolCalls: Int?
@@ -1734,6 +1736,12 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
                         "onDevice": true
                     ],
                     [
+                        "id": "content-tagging",
+                        "name": "Apple Foundation Models (Content Tagging)",
+                        "contextWindow": 4096,
+                        "onDevice": true
+                    ],
+                    [
                         "id": "private-cloud-compute",
                         "name": "Apple Foundation Models (Private Cloud Compute)",
                         "contextWindow": 32768,
@@ -1749,11 +1757,28 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
         #endif
     }
 
+    @available(iOS 26.0, *)
+    private func makeSystemLanguageModel(
+        modelTarget: String? = nil,
+        useCase: String? = nil
+    ) -> SystemLanguageModel {
+        let normalizedUseCase = (useCase ?? "").lowercased()
+        let normalizedTarget = (modelTarget ?? "").lowercased()
+        let resolvedUseCase: SystemLanguageModel.UseCase =
+            (normalizedUseCase == "contenttagging" || normalizedTarget == "content-tagging" || normalizedTarget == "contenttagging")
+            ? .contentTagging
+            : .general
+        return SystemLanguageModel(useCase: resolvedUseCase, guardrails: .default)
+    }
+
     @objc public func llmGenerate(_ invoke: Invoke) throws {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             let args = try invoke.parseArgs(LlmGenerateArgs.self)
-            let model = SystemLanguageModel(guardrails: .default)
+            let model = self.makeSystemLanguageModel(
+                modelTarget: args.options.modelTarget,
+                useCase: args.options.useCase
+            )
 
             Task {
                 do {
@@ -1837,7 +1862,10 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             let args = try invoke.parseArgs(LlmSessionOptionsArgs.self)
-            let model = SystemLanguageModel(guardrails: .default)
+            let model = self.makeSystemLanguageModel(
+                modelTarget: args.options?.modelTarget,
+                useCase: args.options?.useCase
+            )
             let sessionId = UUID().uuidString
 
             let instructions: String? = (args.options?.systemPrompt?.isEmpty == false) ? args.options?.systemPrompt : nil
