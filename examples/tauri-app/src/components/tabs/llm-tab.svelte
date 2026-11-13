@@ -9,9 +9,7 @@
       llmTemperature = $bindable(),
       llmMaxTokens = $bindable(),
       llmUseCase = $bindable(),
-      llmEnableOcrTool = $bindable(),
-      llmEnableLanguageTool = $bindable(),
-      llmEnableDateTimeTool = $bindable(),
+      llmToolPreset,
       llmChatInput = $bindable(),
       summarizeText = $bindable(),
       rewriteText = $bindable(),
@@ -34,7 +32,7 @@
       checkLlmAvailability,
       handleLlmImage,
       clearLlmImage,
-      loadLlmToolPreset,
+      selectLlmToolPreset,
       generateText,
       streamText,
       createLlmSession,
@@ -178,53 +176,31 @@
          </div>
 
          <div class='field'>
-            <span>Tools (native FoundationModels.Tool)</span>
-            <div class='toggle-row'>
-               <label class='toggle-pill'>
-                  <input type='checkbox' bind:checked={llmEnableOcrTool} />
-                  <span>OCR</span>
-               </label>
+            <label for='llm-tool-preset'>Tool calling</label>
+            <select
+               id='llm-tool-preset'
+               value={llmToolPreset}
+               onchange={(event) => selectLlmToolPreset(event.currentTarget.value)}
+            >
+               <option value='none'>None</option>
+               <option value='ooo'>Out-of-office draft (Date/Time)</option>
+               <option value='receipt'>Receipt parser (OCR)</option>
+               <option value='multilingual'>Multilingual document (OCR + Language)</option>
+            </select>
+         </div>
+      </div>
 
-               <label class='toggle-pill'>
-                  <input type='checkbox' bind:checked={llmEnableLanguageTool} />
-                  <span>Identify language</span>
-               </label>
-
-               <label class='toggle-pill'>
-                  <input type='checkbox' bind:checked={llmEnableDateTimeTool} />
-                  <span>Current date/time</span>
-               </label>
+      {#if llmToolPreset === 'receipt' || llmToolPreset === 'multilingual'}
+         <div class='field'>
+            <label for='llm-image-upload'>Image for OCR</label>
+            <div class='actions-row'>
+               <input id='llm-image-upload' type='file' accept='image/*' onchange={handleLlmImage} />
+               {#if llmImageName}
+                  <button type='button' onclick={clearLlmImage}>Clear ({llmImageName})</button>
+               {/if}
             </div>
          </div>
-      </div>
-
-      <div class='field'>
-         <span>Tool calling scenarios</span>
-         <div class='actions-row'>
-            <button type='button' onclick={() => loadLlmToolPreset('ooo')}>
-               <Icon icon='lucide:calendar-clock' />
-               Out-of-office draft
-            </button>
-            <button type='button' onclick={() => loadLlmToolPreset('receipt')}>
-               <Icon icon='lucide:receipt' />
-               Receipt parser
-            </button>
-            <button type='button' onclick={() => loadLlmToolPreset('multilingual')}>
-               <Icon icon='lucide:languages' />
-               Multilingual document
-            </button>
-         </div>
-      </div>
-
-      <div class='field'>
-         <label for='llm-image-upload'>Optional image (for OCR)</label>
-         <div class='actions-row'>
-            <input id='llm-image-upload' type='file' accept='image/*' onchange={handleLlmImage} />
-            {#if llmImageName}
-               <button type='button' onclick={clearLlmImage}>Clear ({llmImageName})</button>
-            {/if}
-         </div>
-      </div>
+      {/if}
 
       <div class='actions-row'>
          <button
