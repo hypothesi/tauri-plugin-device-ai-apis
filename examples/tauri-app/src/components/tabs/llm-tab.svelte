@@ -48,13 +48,13 @@
       });
    }
 
-   const toolMeta = Object.freeze({
-      current_datetime: { label: 'Checked local date & time', icon: 'lucide:calendar-clock' },
-      identify_language: { label: 'Identified text language', icon: 'lucide:languages' },
-      read_clipboard: { label: 'Read clipboard', icon: 'lucide:clipboard-check' },
-      device_info: { label: 'Checked device & OS info', icon: 'lucide:cpu' },
-      ocr: { label: 'Extracted text from image', icon: 'lucide:scan-text' },
-      barcode: { label: 'Scanned barcode', icon: 'lucide:qr-code' },
+   const toolLabels = Object.freeze({
+      current_datetime: 'Checked local date & time',
+      identify_language: 'Identified text language',
+      read_clipboard: 'Read clipboard',
+      device_info: 'Checked device & OS info',
+      ocr: 'Extracted text from image',
+      barcode: 'Scanned barcode',
    });
 
    function formatToolArgs(args) {
@@ -84,7 +84,7 @@
       }
       const grouped = new Map();
       for (const call of calls) {
-         const meta = toolMeta[call.name] ?? { label: call.name, icon: 'lucide:wrench' };
+         const label = toolLabels[call.name] ?? call.name;
          const argText = formatToolArgs(call.arguments);
          const key = `${call.name}:${argText}`;
          const existing = grouped.get(key);
@@ -93,8 +93,7 @@
          } else {
             grouped.set(key, {
                key,
-               icon: meta.icon,
-               label: meta.label,
+               label,
                argText,
                count: 1,
             });
@@ -294,7 +293,7 @@
                <div class='tool-call-list'>
                   {#each summarizeToolCalls(llmStreamToolCalls) as tool (tool.key)}
                      <span class='tool-call-chip'>
-                        <Icon icon={tool.icon} class='tool-call-icon' />
+                        <Icon icon='lucide:wrench' class='tool-call-icon' />
                         <span class='tool-call-label'>{tool.label}</span>
                         {#if tool.argText}
                            <span class='tool-call-args'>{tool.argText}</span>
@@ -321,7 +320,7 @@
                <div class='tool-call-list'>
                   {#each summarizeToolCalls(llmResult.toolCalls) as tool (tool.key)}
                      <span class='tool-call-chip'>
-                        <Icon icon={tool.icon} class='tool-call-icon' />
+                        <Icon icon='lucide:wrench' class='tool-call-icon' />
                         <span class='tool-call-label'>{tool.label}</span>
                         {#if tool.argText}
                            <span class='tool-call-args'>{tool.argText}</span>
