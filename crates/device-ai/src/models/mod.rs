@@ -915,6 +915,31 @@ impl LlmTool {
             parameters: None,
         }
     }
+
+    /// Built-in clipboard reader tool.
+    pub fn read_clipboard() -> Self {
+        Self {
+            r#type: "read_clipboard".to_string(),
+            name: Some("read_clipboard".to_string()),
+            description: Some(
+                "Read the current plain-text contents of the system clipboard".to_string(),
+            ),
+            parameters: None,
+        }
+    }
+
+    /// Built-in device and OS diagnostics tool.
+    pub fn device_info() -> Self {
+        Self {
+            r#type: "device_info".to_string(),
+            name: Some("device_info".to_string()),
+            description: Some(
+                "Get OS version, CPU count, memory, thermal state, and low-power mode status"
+                    .to_string(),
+            ),
+            parameters: None,
+        }
+    }
 }
 
 /// A tool call executed or initiated by the language model.

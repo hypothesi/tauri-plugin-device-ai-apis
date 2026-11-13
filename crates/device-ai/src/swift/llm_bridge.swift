@@ -516,6 +516,75 @@ private struct CurrentDateTimeTool: FoundationModels.Tool {
     }
 }
 
+/// Native FoundationModels Tool for reading plain text from the macOS clipboard.
+private struct ReadClipboardTool: FoundationModels.Tool {
+    let name = "read_clipboard"
+    let description: String
+    let recorder: ToolCallRecorder
+    let maxCalls: Int?
+
+    var parameters: GenerationSchema {
+        let root = DynamicGenerationSchema(
+            name: "read_clipboard_args",
+            description: description,
+            properties: []
+        )
+        return try! GenerationSchema(root: root, dependencies: [])
+    }
+
+    func call(arguments: GeneratedContent) async throws -> String {
+        if let maxCalls, recorder.snapshot().count >= maxCalls {
+            return "Tool call limit reached."
+        }
+        let rawText = NSPasteboard.general.string(forType: .string) ?? ""
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        recorder.record(name: name, arguments: ["charCount": String(trimmed.count)])
+        if trimmed.isEmpty {
+            return "Clipboard is empty or does not contain plain text."
+        }
+        let maxChars = 4000
+        if trimmed.count > maxChars {
+            return String(trimmed.prefix(maxChars)) + "\n...[truncated]"
+        }
+        return trimmed
+    }
+}
+
+/// Native FoundationModels Tool for inspecting local device and OS diagnostics.
+private struct DeviceInfoTool: FoundationModels.Tool {
+    let name = "device_info"
+    let description: String
+    let recorder: ToolCallRecorder
+    let maxCalls: Int?
+
+    var parameters: GenerationSchema {
+        let root = DynamicGenerationSchema(
+            name: "device_info_args",
+            description: description,
+            properties: []
+        )
+        return try! GenerationSchema(root: root, dependencies: [])
+    }
+
+    func call(arguments: GeneratedContent) async throws -> String {
+        if let maxCalls, recorder.snapshot().count >= maxCalls {
+            return "Tool call limit reached."
+        }
+        recorder.record(name: name, arguments: [:])
+        let info = ProcessInfo.processInfo
+        let memoryGB = String(format: "%.1f GB", Double(info.physicalMemory) / 1_073_741_824.0)
+        let thermal: String
+        switch info.thermalState {
+        case .nominal: thermal = "nominal"
+        case .fair: thermal = "fair"
+        case .serious: thermal = "serious"
+        case .critical: thermal = "critical"
+        @unknown default: thermal = "unknown"
+        }
+        return "os=\(info.operatingSystemVersionString), cpuCores=\(info.processorCount), memory=\(memoryGB), thermalState=\(thermal), lowPowerMode=\(info.isLowPowerModeEnabled)"
+    }
+}
+
 private func buildPerceptionTools(
     from toolDTOs: [ToolDTO]?,
     toolChoice: String?,
@@ -564,6 +633,20 @@ private func buildPerceptionTools(
             seenModes.insert("current_datetime")
             result.append(CurrentDateTimeTool(
                 description: tool.description ?? "Get the current local date, time, timezone, and user locale.",
+                recorder: recorder,
+                maxCalls: maxToolCalls
+            ))
+        } else if (toolName == "read_clipboard" || toolName == "clipboard" || tool.type == "read_clipboard") && !seenModes.contains("read_clipboard") {
+            seenModes.insert("read_clipboard")
+            result.append(ReadClipboardTool(
+                description: tool.description ?? "Read the current plain-text contents of the system clipboard.",
+                recorder: recorder,
+                maxCalls: maxToolCalls
+            ))
+        } else if (toolName == "device_info" || toolName == "system_info" || tool.type == "device_info") && !seenModes.contains("device_info") {
+            seenModes.insert("device_info")
+            result.append(DeviceInfoTool(
+                description: tool.description ?? "Get OS version, CPU count, memory, thermal state, and low-power mode status.",
                 recorder: recorder,
                 maxCalls: maxToolCalls
             ))

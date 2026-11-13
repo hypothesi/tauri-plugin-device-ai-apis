@@ -344,7 +344,8 @@ const recipe = await llm.generateStructured<Recipe>(
 );
 console.log(recipe.title, recipe.ingredients);
 
-// Tool calling with built-in native tools (ocr, identify_language, current_datetime)
+// Tool calling with built-in native tools
+// (ocr, identify_language, current_datetime, read_clipboard, device_info)
 const receiptResult = await llm.generate({
   prompt: "Extract the merchant name, date, and total from the attached receipt image.",
   images: [{ base64: "<base64-receipt-image>" }],
@@ -354,13 +355,13 @@ const receiptResult = await llm.generate({
 console.log(receiptResult.content);
 console.log("Tool calls:", receiptResult.toolCalls);
 
-// Tool calling without an image (e.g. locale-aware scheduling)
-const scheduleResult = await llm.generate({
-  prompt: "Check my current date, timezone, and locale, then draft a 3-day out-of-office reply starting today.",
-  tools: [{ type: "current_datetime" }],
+// Tool calling without an image (e.g. smart clipboard & device diagnostics)
+const clipboardResult = await llm.generate({
+  prompt: "Read my clipboard, identify its language, and summarize what I copied.",
+  tools: [{ type: "read_clipboard" }, { type: "identify_language" }, { type: "current_datetime" }],
   toolChoice: "auto",
 });
-console.log(scheduleResult.content);
+console.log(clipboardResult.content);
 
 // Use case & model target selection (e.g. content tagging adapter)
 const tagged = await llm.generate({

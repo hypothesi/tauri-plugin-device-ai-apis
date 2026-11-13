@@ -51,6 +51,8 @@
    const toolLabels = Object.freeze({
       current_datetime: 'Checked local date & time',
       identify_language: 'Identified text language',
+      read_clipboard: 'Read clipboard',
+      device_info: 'Checked device & OS info',
       ocr: 'Extracted text from image',
       barcode: 'Scanned barcode',
    });
@@ -68,7 +70,7 @@
             if (key === 'imageIndex') {
                return `image #${Number(value) + 1}`;
             }
-            if (key === 'textLength') {
+            if (key === 'textLength' || key === 'charCount') {
                return `${value} chars`;
             }
             return `${key}: ${value}`;
@@ -227,6 +229,8 @@
                onchange={(event) => selectLlmToolPreset(event.currentTarget.value)}
             >
                <option value='none'>None</option>
+               <option value='clipboard'>Smart clipboard assistant (Clipboard + Language + Time)</option>
+               <option value='diagnostics'>System &amp; clipboard diagnostics (Device + Clipboard)</option>
                <option value='ooo'>Out-of-office draft (Date/Time)</option>
                <option value='receipt'>Receipt parser (OCR)</option>
                <option value='multilingual'>Multilingual document (OCR + Language)</option>

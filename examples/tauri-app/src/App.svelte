@@ -522,7 +522,15 @@
 
    function buildLlmGenerateOptions() {
       const tools = [];
-      if (llmToolPreset === 'ooo') {
+      if (llmToolPreset === 'clipboard') {
+         tools.push(
+            { type: 'read_clipboard' },
+            { type: 'identify_language' },
+            { type: 'current_datetime' },
+         );
+      } else if (llmToolPreset === 'diagnostics') {
+         tools.push({ type: 'device_info' }, { type: 'read_clipboard' });
+      } else if (llmToolPreset === 'ooo') {
          tools.push({ type: 'current_datetime' });
       } else if (llmToolPreset === 'receipt') {
          tools.push({ type: 'ocr' });
@@ -561,7 +569,13 @@
 
    function selectLlmToolPreset(preset) {
       llmToolPreset = preset;
-      if (preset === 'ooo') {
+      if (preset === 'clipboard') {
+         llmPrompt =
+            'Read my clipboard, identify what language it is in, and summarize or explain it concisely. Include today’s date if relevant.';
+      } else if (preset === 'diagnostics') {
+         llmPrompt =
+            'Check my device OS, hardware specs, and thermal state, and inspect anything on my clipboard to summarize my system status.';
+      } else if (preset === 'ooo') {
          llmPrompt =
             'Check my current local date, timezone, and locale, then draft a concise 3-day out-of-office email starting today.';
       } else if (preset === 'receipt') {
