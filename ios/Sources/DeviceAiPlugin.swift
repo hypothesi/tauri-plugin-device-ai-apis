@@ -8,21 +8,6 @@ import WebKit
 import NaturalLanguage
 #if canImport(FoundationModels)
 import FoundationModels
-
-// MARK: - Multimodal Extension for FoundationModels
-
-@available(iOS 26.0, *)
-extension Transcript {
-    public struct ImageSegment: Sendable {
-        public let data: Data
-        public let mimeType: String
-
-        public init(data: Data, mimeType: String = "image/jpeg") {
-            self.data = data
-            self.mimeType = mimeType
-        }
-    }
-}
 #endif
 #if canImport(Translation)
 import Translation
@@ -1227,40 +1212,6 @@ class DeviceAiPlugin: Plugin {
 
     // MARK: - Vision Helpers
 
-    private func makeImageSegment(from source: ImageSourceArgs) -> Any? {
-        #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            if let base64 = source.base64 {
-                let cleaned: String
-                let mimeType: String
-                if base64.starts(with: "data:") {
-                    if let commaIndex = base64.firstIndex(of: ",") {
-                        let header = String(base64[..<commaIndex])
-                        mimeType = header.replacingOccurrences(of: "data:", with: "").replacingOccurrences(of: ";base64", with: "")
-                        cleaned = String(base64[base64.index(after: commaIndex)...])
-                    } else {
-                        cleaned = base64
-                        mimeType = "image/jpeg"
-                    }
-                } else {
-                    cleaned = base64
-                    mimeType = "image/jpeg"
-                }
-                guard let data = Data(base64Encoded: cleaned) else { return nil }
-                return Transcript.ImageSegment(data: data, mimeType: mimeType)
-            } else if let bytes = source.bytes {
-                return Transcript.ImageSegment(data: Data(bytes), mimeType: "image/jpeg")
-            } else if let filePath = source.filePath {
-                guard let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)) else { return nil }
-                let ext = URL(fileURLWithPath: filePath).pathExtension.lowercased()
-                let mime = ext == "png" ? "image/png" : (ext == "webp" ? "image/webp" : "image/jpeg")
-                return Transcript.ImageSegment(data: data, mimeType: mime)
-            }
-        }
-        #endif
-        return nil
-    }
-
     private func sanitizeJSONOutput(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.starts(with: "```") {
@@ -1429,7 +1380,7 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
 
     @available(iOS 26.0, *)
     private func buildPerceptionTools(
-        from toolDTOs: [LlmToolArgs]?,
+        from toolDTOs: [ToolArgs]?,
         toolChoice: String?,
         images: [ImageSourceArgs]?,
         maxToolCalls: Int?,
@@ -1815,17 +1766,21 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
                         recorder: recorder
                     )
 
-                    // systemPrompt instructions are intentionally dropped: see Bead gw8 (next).
-                    let _ = args.options.systemPrompt
-                    let session = LanguageModelSession(model: model, tools: perceptionTools)
+                    let instructions: String? = (args.options.systemPrompt?.isEmpty == false) ? args.options.systemPrompt : nil
+                    let session = LanguageModelSession(
+                        model: model,
+                        tools: perceptionTools,
+                        instructions: instructions
+                    )
 
-                    var genOpts = GenerationOptions()
-                    if let temp = args.options.temperature {
-                        genOpts.temperature = temp
+                    let sampling: GenerationOptions.SamplingMode? = args.options.seed.map {
+                        .random(top: 50, seed: UInt64($0))
                     }
-                    if let maxTokens = args.options.maxTokens {
-                        genOpts.maximumResponseTokens = maxTokens
-                    }
+                    let genOpts = GenerationOptions(
+                        sampling: sampling,
+                        temperature: args.options.temperature,
+                        maximumResponseTokens: args.options.maxTokens
+                    )
 
                     var augmentedPrompt = args.options.prompt
                     if !perceptionTools.isEmpty, let imageCount = args.options.images?.count, imageCount > 0 {
@@ -1834,8 +1789,6 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
                             augmentedPrompt += "\nYou must invoke at least one available tool before answering."
                         }
                     }
-
-                    let _ = args.options.images?.compactMap { self.makeImageSegment(from: $0) }
 
                     var content: String
                     if let generationSchema = self.buildGenerationSchema(from: args.options.responseSchema?.rawJSON) {
@@ -1887,12 +1840,8 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
             let model = SystemLanguageModel(guardrails: .default)
             let sessionId = UUID().uuidString
 
-            let session: LanguageModelSession
-            // See llmGenerate: systemPrompt instructions are dropped (iOS 26
-            // FoundationModels @InstructionsBuilder mismatch). Origa does not
-            // use LLM features; session keeps defaults.
-            let _ = args.options?.systemPrompt
-            session = LanguageModelSession(model: model)
+            let instructions: String? = (args.options?.systemPrompt?.isEmpty == false) ? args.options?.systemPrompt : nil
+            let session = LanguageModelSession(model: model, instructions: instructions)
 
             llmSessions[sessionId] = session
             invoke.resolve(sessionId)

@@ -312,6 +312,9 @@ impl<R: Runtime> DeviceAiApis<R> {
         // Mobile doesn't support Channel via run_mobile_plugin, so we fall back to
         // non-streaming: generate the full result and send it as a single Done event.
         let result = self.llm_generate(options)?;
+        for tool_call in result.tool_calls {
+            let _ = channel.send(LlmStreamEvent::ToolCall { tool_call });
+        }
         let _ = channel.send(LlmStreamEvent::Done {
             content: result.content,
             finish_reason: result.finish_reason,
