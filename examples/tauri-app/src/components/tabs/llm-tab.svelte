@@ -47,6 +47,50 @@
          return capabilities?.[item.key];
       });
    }
+
+   const toolLabels = Object.freeze({
+      current_datetime: 'Checked local date & time',
+      identify_language: 'Identified text language',
+      ocr: 'Extracted text from image',
+      barcode: 'Scanned barcode',
+   });
+
+   function formatToolArgs(args) {
+      if (!args || typeof args !== 'object') {
+         return '';
+      }
+      const entries = Object.entries(args);
+      if (entries.length === 0) {
+         return '';
+      }
+      return entries
+         .map(([key, value]) => {
+            if (key === 'imageIndex') {
+               return `image #${Number(value) + 1}`;
+            }
+            if (key === 'textLength') {
+               return `${value} chars`;
+            }
+            return `${key}: ${value}`;
+         })
+         .join(', ');
+   }
+
+   function summarizeToolCalls(calls) {
+      if (!calls?.length) {
+         return [];
+      }
+      const grouped = new Map();
+      for (const call of calls) {
+         const baseLabel = toolLabels[call.name] ?? call.name;
+         const argText = formatToolArgs(call.arguments);
+         const text = argText ? `${baseLabel} (${argText})` : baseLabel;
+         grouped.set(text, (grouped.get(text) ?? 0) + 1);
+      }
+      return Array.from(grouped.entries()).map(([label, count]) => {
+         return count > 1 ? `${label} ×${count}` : label;
+      });
+   }
 </script>
 
 <div class='tab-grid'>
@@ -235,8 +279,8 @@
             </div>
             {#if llmStreamToolCalls?.length}
                <div class='chip-list'>
-                  {#each llmStreamToolCalls as call}
-                     <span>Tool: {call.name} ({JSON.stringify(call.arguments)})</span>
+                  {#each summarizeToolCalls(llmStreamToolCalls) as label}
+                     <span>{label}</span>
                   {/each}
                </div>
             {/if}
@@ -252,8 +296,8 @@
             </div>
             {#if llmResult.toolCalls?.length}
                <div class='chip-list'>
-                  {#each llmResult.toolCalls as call}
-                     <span>Tool: {call.name} ({JSON.stringify(call.arguments)})</span>
+                  {#each summarizeToolCalls(llmResult.toolCalls) as label}
+                     <span>{label}</span>
                   {/each}
                </div>
             {/if}
