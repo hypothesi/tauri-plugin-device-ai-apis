@@ -35,6 +35,33 @@ private struct DynamicCodingKeys: CodingKey {
     init?(intValue: Int) { return nil }
 }
 
+private func decodeAnyArray(from container: inout UnkeyedDecodingContainer) throws -> [Any] {
+    var result: [Any] = []
+    while !container.isAtEnd {
+        if let bool = try? container.decode(Bool.self) {
+            result.append(bool)
+        } else if let int = try? container.decode(Int.self) {
+            result.append(int)
+        } else if let double = try? container.decode(Double.self) {
+            result.append(double)
+        } else if let str = try? container.decode(String.self) {
+            result.append(str)
+        } else if let nested = try? container.nestedContainer(keyedBy: DynamicCodingKeys.self) {
+            var dict: [String: Any] = [:]
+            for nestedKey in nested.allKeys {
+                dict[nestedKey.stringValue] = try decodeAnyValue(from: nested, key: nestedKey)
+            }
+            result.append(dict)
+        } else if var nestedArr = try? container.nestedUnkeyedContainer() {
+            result.append(try decodeAnyArray(from: &nestedArr))
+        } else {
+            _ = try? container.decodeNil()
+            result.append(NSNull())
+        }
+    }
+    return result
+}
+
 private func decodeAnyValue(from container: KeyedDecodingContainer<DynamicCodingKeys>, key: DynamicCodingKeys) throws -> Any {
     if let bool = try? container.decode(Bool.self, forKey: key) { return bool }
     if let int = try? container.decode(Int.self, forKey: key) { return int }
@@ -46,6 +73,9 @@ private func decodeAnyValue(from container: KeyedDecodingContainer<DynamicCoding
             result[nestedKey.stringValue] = try decodeAnyValue(from: nested, key: nestedKey)
         }
         return result
+    }
+    if var nestedArr = try? container.nestedUnkeyedContainer(forKey: key) {
+        return try decodeAnyArray(from: &nestedArr)
     }
     return NSNull()
 }
@@ -1255,6 +1285,85 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
 """
     }
 
+    #if canImport(FoundationModels)
+    @available(iOS 26.0, *)
+    private func buildDynamicSchema(from dict: [String: Any], name: String) -> DynamicGenerationSchema? {
+        let description = dict["description"] as? String
+
+        if let anyOf = (dict["anyOf"] as? [[String: Any]]) ?? (dict["oneOf"] as? [[String: Any]]) {
+            let choices = anyOf.enumerated().compactMap { idx, item in
+                buildDynamicSchema(from: item, name: "\(name)_choice_\(idx)")
+            }
+            guard !choices.isEmpty else { return nil }
+            return DynamicGenerationSchema(name: name, description: description, anyOf: choices)
+        }
+
+        if let enumValues = dict["enum"] as? [String], !enumValues.isEmpty {
+            return DynamicGenerationSchema(name: name, description: description, anyOf: enumValues)
+        }
+
+        let typeName = (dict["type"] as? String)?.lowercased()
+        switch typeName {
+        case "object":
+            let propertiesDict = dict["properties"] as? [String: [String: Any]] ?? [:]
+            let requiredSet = Set(dict["required"] as? [String] ?? [])
+            var properties: [DynamicGenerationSchema.Property] = []
+            for propName in propertiesDict.keys.sorted() {
+                guard let propSpec = propertiesDict[propName],
+                      let propSchema = buildDynamicSchema(from: propSpec, name: "\(name)_\(propName)") else {
+                    continue
+                }
+                let propDesc = propSpec["description"] as? String
+                let isOptional = !requiredSet.contains(propName)
+                properties.append(DynamicGenerationSchema.Property(
+                    name: propName,
+                    description: propDesc,
+                    schema: propSchema,
+                    isOptional: isOptional
+                ))
+            }
+            return DynamicGenerationSchema(name: name, description: description, properties: properties)
+        case "array":
+            let itemDict = dict["items"] as? [String: Any] ?? ["type": "string"]
+            let itemSchema = buildDynamicSchema(from: itemDict, name: "\(name)_item")
+                ?? DynamicGenerationSchema(type: String.self)
+            let minItems = dict["minItems"] as? Int
+            let maxItems = dict["maxItems"] as? Int
+            return DynamicGenerationSchema(
+                arrayOf: itemSchema,
+                minimumElements: minItems,
+                maximumElements: maxItems
+            )
+        case "integer":
+            return DynamicGenerationSchema(type: Int.self)
+        case "number":
+            return DynamicGenerationSchema(type: Double.self)
+        case "boolean":
+            return DynamicGenerationSchema(type: Bool.self)
+        case "string":
+            return DynamicGenerationSchema(type: String.self)
+        default:
+            if dict["properties"] is [String: Any] {
+                var objDict = dict
+                objDict["type"] = "object"
+                return buildDynamicSchema(from: objDict, name: name)
+            }
+            return nil
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func buildGenerationSchema(from schemaString: String?) -> GenerationSchema? {
+        guard let schemaString, !schemaString.isEmpty, schemaString != "{}",
+              let data = schemaString.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let root = buildDynamicSchema(from: dict, name: dict["title"] as? String ?? "Response") else {
+            return nil
+        }
+        return try? GenerationSchema(root: root, dependencies: [])
+    }
+    #endif
+
     private func executeOCR(from source: ImageSourceArgs) -> String {
         guard let cgImage = loadImage(from: source) else { return "" }
         let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
@@ -1639,16 +1748,26 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
                         }
                     }
 
-                    let promptText = self.preparePromptWithSchema(
-                        prompt: augmentedPrompt,
-                        schemaString: args.options.responseSchema?.rawJSON
-                    )
                     let _ = args.options.images?.compactMap { self.makeImageSegment(from: $0) }
 
-                    let response = try await session.respond(to: promptText, options: genOpts)
-                    var content = response.content
-                    if args.options.responseSchema != nil {
-                        content = self.sanitizeJSONOutput(content)
+                    var content: String
+                    if let generationSchema = self.buildGenerationSchema(from: args.options.responseSchema?.rawJSON) {
+                        let response = try await session.respond(
+                            to: augmentedPrompt,
+                            schema: generationSchema,
+                            options: genOpts
+                        )
+                        content = response.content.jsonString
+                    } else {
+                        let promptText = self.preparePromptWithSchema(
+                            prompt: augmentedPrompt,
+                            schemaString: args.options.responseSchema?.rawJSON
+                        )
+                        let response = try await session.respond(to: promptText, options: genOpts)
+                        content = response.content
+                        if args.options.responseSchema != nil {
+                            content = self.sanitizeJSONOutput(content)
+                        }
                     }
 
                     invoke.resolve([
