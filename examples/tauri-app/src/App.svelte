@@ -522,24 +522,25 @@
 
    function buildLlmGenerateOptions() {
       const tools = [];
-      if (llmToolPreset === 'clipboard') {
+      if (llmToolPreset !== 'none') {
          tools.push(
-            { type: 'read_clipboard' },
-            { type: 'identify_language' },
             { type: 'current_datetime' },
+            { type: 'read_clipboard' },
+            { type: 'device_info' },
+            { type: 'identify_language' },
          );
-      } else if (llmToolPreset === 'diagnostics') {
-         tools.push({ type: 'device_info' }, { type: 'read_clipboard' });
-      } else if (llmToolPreset === 'ooo') {
-         tools.push({ type: 'current_datetime' });
-      } else if (llmToolPreset === 'receipt') {
-         tools.push({ type: 'ocr' });
-      } else if (llmToolPreset === 'multilingual') {
-         tools.push({ type: 'ocr' }, { type: 'identify_language' });
+         if (llmImageBase64 || llmToolPreset === 'multilingual') {
+            tools.push({ type: 'ocr' });
+         }
       }
+      const defaultToolSystemPrompt =
+         tools.length > 0
+            ? 'You have access to on-device tools. Only call the tools needed for the user request, and use the exact values returned by tools instead of placeholders.'
+            : '';
+      const systemPrompt = llmSystemPrompt.trim() || defaultToolSystemPrompt;
       return {
          prompt: llmPrompt,
-         ...(llmSystemPrompt.trim() ? { systemPrompt: llmSystemPrompt } : {}),
+         ...(systemPrompt ? { systemPrompt } : {}),
          ...(llmUseCase !== 'general' ? { useCase: llmUseCase } : {}),
          ...(llmImageBase64 ? { images: [{ base64: llmImageBase64 }] } : {}),
          ...(tools.length > 0 ? { tools, toolChoice: 'auto' } : {}),
@@ -569,21 +570,18 @@
 
    function selectLlmToolPreset(preset) {
       llmToolPreset = preset;
-      if (preset === 'clipboard') {
+      if (preset === 'ooo') {
          llmPrompt =
-            'Read my clipboard, identify what language it is in, and summarize or explain it concisely. Include today’s date if relevant.';
+            'What day of the week is it today, and what date will it be 3 days from now? Use those exact dates in a 2-sentence out-of-office reply.';
+      } else if (preset === 'clipboard') {
+         llmPrompt =
+            'I just copied something—figure out what it is, identify the language if it is prose, and suggest a helpful next step.';
       } else if (preset === 'diagnostics') {
          llmPrompt =
-            'Check my device OS, hardware specs, and thermal state, and inspect anything on my clipboard to summarize my system status.';
-      } else if (preset === 'ooo') {
-         llmPrompt =
-            'Check my current local date, timezone, and locale, then draft a concise 3-day out-of-office email starting today.';
-      } else if (preset === 'receipt') {
-         llmPrompt =
-            'Read the attached receipt image and extract the merchant, date, line items, and total amount.';
+            'My computer feels sluggish—check whether my hardware, memory, thermal state, or power mode explains it and recommend what to do.';
       } else if (preset === 'multilingual') {
          llmPrompt =
-            'Extract the text from the attached image, identify what language it is written in, and summarize it in English.';
+            'Read the attached image, figure out what language it is in, and summarize it in English.';
       }
    }
 

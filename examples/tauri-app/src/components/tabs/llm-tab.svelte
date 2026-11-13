@@ -229,16 +229,16 @@
                onchange={(event) => selectLlmToolPreset(event.currentTarget.value)}
             >
                <option value='none'>None</option>
-               <option value='clipboard'>Smart clipboard assistant (Clipboard + Language + Time)</option>
-               <option value='diagnostics'>System &amp; clipboard diagnostics (Device + Clipboard)</option>
-               <option value='ooo'>Out-of-office draft (Date/Time)</option>
-               <option value='receipt'>Receipt parser (OCR)</option>
-               <option value='multilingual'>Multilingual document (OCR + Language)</option>
+               <option value='auto'>All tools (freeform prompt)</option>
+               <option value='ooo'>Draft 3-day out-of-office email</option>
+               <option value='clipboard'>Analyze whatever I copied</option>
+               <option value='diagnostics'>Troubleshoot slow/hot device</option>
+               <option value='multilingual'>Translate &amp; summarize image</option>
             </select>
          </div>
       </div>
 
-      {#if llmToolPreset === 'receipt' || llmToolPreset === 'multilingual'}
+      {#if llmToolPreset === 'auto' || llmToolPreset === 'multilingual'}
          <div class='field'>
             <label for='llm-image-upload'>Image for OCR</label>
             <div class='actions-row'>
