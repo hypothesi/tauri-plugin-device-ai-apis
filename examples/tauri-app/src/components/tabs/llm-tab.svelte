@@ -10,7 +10,8 @@
       llmMaxTokens = $bindable(),
       llmUseCase = $bindable(),
       llmEnableOcrTool = $bindable(),
-      llmEnableBarcodeTool = $bindable(),
+      llmEnableLanguageTool = $bindable(),
+      llmEnableDateTimeTool = $bindable(),
       llmChatInput = $bindable(),
       summarizeText = $bindable(),
       rewriteText = $bindable(),
@@ -33,7 +34,7 @@
       checkLlmAvailability,
       handleLlmImage,
       clearLlmImage,
-      loadLlmToolCallingExample,
+      loadLlmToolPreset,
       generateText,
       streamText,
       createLlmSession,
@@ -177,7 +178,7 @@
          </div>
 
          <div class='field'>
-            <span>Perception tools (native FoundationModels.Tool)</span>
+            <span>Tools (native FoundationModels.Tool)</span>
             <div class='toggle-row'>
                <label class='toggle-pill'>
                   <input type='checkbox' bind:checked={llmEnableOcrTool} />
@@ -185,24 +186,43 @@
                </label>
 
                <label class='toggle-pill'>
-                  <input type='checkbox' bind:checked={llmEnableBarcodeTool} />
-                  <span>Barcode</span>
+                  <input type='checkbox' bind:checked={llmEnableLanguageTool} />
+                  <span>Identify language</span>
+               </label>
+
+               <label class='toggle-pill'>
+                  <input type='checkbox' bind:checked={llmEnableDateTimeTool} />
+                  <span>Current date/time</span>
                </label>
             </div>
          </div>
       </div>
 
       <div class='field'>
-         <label for='llm-image-upload'>Optional image for tool calling</label>
+         <span>Tool calling scenarios</span>
+         <div class='actions-row'>
+            <button type='button' onclick={() => loadLlmToolPreset('ooo')}>
+               <Icon icon='lucide:calendar-clock' />
+               Out-of-office draft
+            </button>
+            <button type='button' onclick={() => loadLlmToolPreset('receipt')}>
+               <Icon icon='lucide:receipt' />
+               Receipt parser
+            </button>
+            <button type='button' onclick={() => loadLlmToolPreset('multilingual')}>
+               <Icon icon='lucide:languages' />
+               Multilingual document
+            </button>
+         </div>
+      </div>
+
+      <div class='field'>
+         <label for='llm-image-upload'>Optional image (for OCR)</label>
          <div class='actions-row'>
             <input id='llm-image-upload' type='file' accept='image/*' onchange={handleLlmImage} />
             {#if llmImageName}
                <button type='button' onclick={clearLlmImage}>Clear ({llmImageName})</button>
             {/if}
-            <button type='button' onclick={loadLlmToolCallingExample}>
-               <Icon icon='lucide:wand-2' />
-               Load tool calling example
-            </button>
          </div>
       </div>
 

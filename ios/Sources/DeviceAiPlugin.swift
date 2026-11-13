@@ -1381,6 +1381,75 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
     }
 
     @available(iOS 26.0, *)
+    private struct IdentifyLanguageTool: FoundationModels.Tool {
+        let name = "identify_language"
+        let description: String
+        let recorder: ToolCallRecorder
+        let maxCalls: Int?
+
+        var parameters: GenerationSchema {
+            let prop = DynamicGenerationSchema.Property(
+                name: "text",
+                description: "The text snippet whose language should be identified.",
+                schema: DynamicGenerationSchema(type: String.self),
+                isOptional: false
+            )
+            let root = DynamicGenerationSchema(
+                name: "identify_language_args",
+                description: description,
+                properties: [prop]
+            )
+            return try! GenerationSchema(root: root, dependencies: [])
+        }
+
+        func call(arguments: GeneratedContent) async throws -> String {
+            if let maxCalls, recorder.snapshot().count >= maxCalls {
+                return "Tool call limit reached."
+            }
+            let text = (try? arguments.value(String.self, forProperty: "text")) ?? ""
+            recorder.record(name: name, arguments: ["textLength": text.count])
+            let recognizer = NLLanguageRecognizer()
+            recognizer.processString(text)
+            guard let dominant = recognizer.dominantLanguage else {
+                return "Unable to determine language."
+            }
+            let confidence = recognizer.languageHypotheses(withMaximum: 1)[dominant] ?? 0.0
+            return "language=\(dominant.rawValue), confidence=\(String(format: "%.2f", confidence))"
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private struct CurrentDateTimeTool: FoundationModels.Tool {
+        let name = "current_datetime"
+        let description: String
+        let recorder: ToolCallRecorder
+        let maxCalls: Int?
+
+        var parameters: GenerationSchema {
+            let root = DynamicGenerationSchema(
+                name: "current_datetime_args",
+                description: description,
+                properties: []
+            )
+            return try! GenerationSchema(root: root, dependencies: [])
+        }
+
+        func call(arguments: GeneratedContent) async throws -> String {
+            if let maxCalls, recorder.snapshot().count >= maxCalls {
+                return "Tool call limit reached."
+            }
+            recorder.record(name: name, arguments: [:])
+            let formatter = ISO8601DateFormatter()
+            formatter.timeZone = TimeZone.current
+            formatter.formatOptions = [.withInternetDateTime, .withTimeZone]
+            let iso = formatter.string(from: Date())
+            let tz = TimeZone.current.identifier
+            let locale = Locale.current.identifier
+            return "iso8601=\(iso), timezone=\(tz), locale=\(locale)"
+        }
+    }
+
+    @available(iOS 26.0, *)
     private func buildPerceptionTools(
         from toolDTOs: [ToolArgs]?,
         toolChoice: String?,
@@ -1389,36 +1458,50 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
         recorder: ToolCallRecorder
     ) -> [any FoundationModels.Tool] {
         guard toolChoice != "none",
-              let toolDTOs, !toolDTOs.isEmpty,
-              let images, !images.isEmpty else {
+              let toolDTOs, !toolDTOs.isEmpty else {
             return []
         }
+        let imageList = images ?? []
 
         var result: [any FoundationModels.Tool] = []
         var seenModes: Set<String> = []
         for tool in toolDTOs {
             let toolName = (tool.name ?? tool.type).lowercased()
-            if (toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr") && !seenModes.contains("ocr") {
+            if (toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr") && !seenModes.contains("ocr") && !imageList.isEmpty {
                 seenModes.insert("ocr")
                 result.append(ImagePerceptionTool(
                     name: "ocr",
                     description: tool.description ?? "Recognize printed and handwritten text in an attached image by imageIndex.",
-                    imageSources: images,
+                    imageSources: imageList,
                     mode: "ocr",
                     recorder: recorder,
                     maxCalls: maxToolCalls,
                     execute: { [self] src in self.executeOCR(from: src) }
                 ))
-            } else if (toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode") && !seenModes.contains("barcode") {
+            } else if (toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode") && !seenModes.contains("barcode") && !imageList.isEmpty {
                 seenModes.insert("barcode")
                 result.append(ImagePerceptionTool(
                     name: "barcode",
                     description: tool.description ?? "Detect and decode 1D/2D barcodes or QR codes in an attached image by imageIndex.",
-                    imageSources: images,
+                    imageSources: imageList,
                     mode: "barcode",
                     recorder: recorder,
                     maxCalls: maxToolCalls,
                     execute: { [self] src in self.executeBarcode(from: src) }
+                ))
+            } else if (toolName == "identify_language" || toolName == "language_id" || tool.type == "identify_language") && !seenModes.contains("identify_language") {
+                seenModes.insert("identify_language")
+                result.append(IdentifyLanguageTool(
+                    description: tool.description ?? "Identify the dominant language (BCP-47 tag) of a text snippet.",
+                    recorder: recorder,
+                    maxCalls: maxToolCalls
+                ))
+            } else if (toolName == "current_datetime" || toolName == "datetime" || tool.type == "current_datetime") && !seenModes.contains("current_datetime") {
+                seenModes.insert("current_datetime")
+                result.append(CurrentDateTimeTool(
+                    description: tool.description ?? "Get the current local date, time, timezone, and user locale.",
+                    recorder: recorder,
+                    maxCalls: maxToolCalls
                 ))
             }
         }

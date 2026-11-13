@@ -891,6 +891,30 @@ impl LlmTool {
             parameters: None,
         }
     }
+
+    /// Built-in language identification tool using NaturalLanguage.
+    pub fn identify_language() -> Self {
+        Self {
+            r#type: "identify_language".to_string(),
+            name: Some("identify_language".to_string()),
+            description: Some(
+                "Identify the dominant language (BCP-47 tag) of a text snippet".to_string(),
+            ),
+            parameters: None,
+        }
+    }
+
+    /// Built-in current date, time, timezone, and locale tool.
+    pub fn current_datetime() -> Self {
+        Self {
+            r#type: "current_datetime".to_string(),
+            name: Some("current_datetime".to_string()),
+            description: Some(
+                "Get the current local date, time, timezone, and user locale".to_string(),
+            ),
+            parameters: None,
+        }
+    }
 }
 
 /// A tool call executed or initiated by the language model.

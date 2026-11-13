@@ -83,7 +83,8 @@
       llmMaxTokens = $state(512),
       llmUseCase = $state('general'),
       llmEnableOcrTool = $state(false),
-      llmEnableBarcodeTool = $state(false),
+      llmEnableLanguageTool = $state(false),
+      llmEnableDateTimeTool = $state(false),
       llmImageBase64 = $state(null),
       llmImageName = $state(''),
       llmResult = $state(null),
@@ -526,8 +527,11 @@
       if (llmEnableOcrTool) {
          tools.push({ type: 'ocr' });
       }
-      if (llmEnableBarcodeTool) {
-         tools.push({ type: 'barcode' });
+      if (llmEnableLanguageTool) {
+         tools.push({ type: 'identify_language' });
+      }
+      if (llmEnableDateTimeTool) {
+         tools.push({ type: 'current_datetime' });
       }
       return {
          prompt: llmPrompt,
@@ -559,13 +563,32 @@
       llmImageName = '';
    }
 
-   function loadLlmToolCallingExample() {
-      llmPrompt =
-         'Inspect the attached image using your available tools and summarize any text or barcodes found.';
-      llmEnableOcrTool = true;
-      llmEnableBarcodeTool = true;
+   function loadLlmToolPreset(preset) {
       llmUseCase = 'general';
-      log('Loaded LLM tool calling preset (attach an image and click Generate or Stream)');
+      if (preset === 'ooo') {
+         llmPrompt =
+            'Check my current local date, timezone, and locale, then draft a concise 3-day out-of-office email starting today.';
+         llmEnableOcrTool = false;
+         llmEnableLanguageTool = false;
+         llmEnableDateTimeTool = true;
+         log('Loaded Out-of-office draft preset (uses current_datetime tool, no image needed)');
+      } else if (preset === 'receipt') {
+         llmPrompt =
+            'Read the attached receipt image and extract the merchant, date, line items, and total amount.';
+         llmEnableOcrTool = true;
+         llmEnableLanguageTool = false;
+         llmEnableDateTimeTool = false;
+         log('Loaded Receipt parser preset (attach a receipt image and click Generate or Stream)');
+      } else if (preset === 'multilingual') {
+         llmPrompt =
+            'Extract the text from the attached image, identify what language it is written in, and summarize it in English.';
+         llmEnableOcrTool = true;
+         llmEnableLanguageTool = true;
+         llmEnableDateTimeTool = false;
+         log(
+            'Loaded Multilingual document preset (attach an image and click Generate or Stream)',
+         );
+      }
    }
 
    async function generateText() {
@@ -877,7 +900,8 @@
                bind:llmMaxTokens
                bind:llmUseCase
                bind:llmEnableOcrTool
-               bind:llmEnableBarcodeTool
+               bind:llmEnableLanguageTool
+               bind:llmEnableDateTimeTool
                bind:llmChatInput
                bind:summarizeText
                bind:rewriteText
@@ -900,7 +924,7 @@
                checkLlmAvailability={checkLlmAvailability}
                handleLlmImage={handleLlmImage}
                clearLlmImage={clearLlmImage}
-               loadLlmToolCallingExample={loadLlmToolCallingExample}
+               loadLlmToolPreset={loadLlmToolPreset}
                generateText={generateText}
                streamText={streamText}
                createLlmSession={createLlmSession}

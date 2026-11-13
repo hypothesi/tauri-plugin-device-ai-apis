@@ -344,15 +344,23 @@ const recipe = await llm.generateStructured<Recipe>(
 );
 console.log(recipe.title, recipe.ingredients);
 
-// Tool calling with perception tools (ocr / barcode)
-const toolResult = await llm.generate({
-  prompt: "Extract any text or barcodes from the attached image.",
-  images: [{ base64: "<base64-image>" }],
-  tools: [{ type: "ocr" }, { type: "barcode" }],
+// Tool calling with built-in native tools (ocr, identify_language, current_datetime)
+const receiptResult = await llm.generate({
+  prompt: "Extract the merchant name, date, and total from the attached receipt image.",
+  images: [{ base64: "<base64-receipt-image>" }],
+  tools: [{ type: "ocr" }, { type: "identify_language" }],
   toolChoice: "auto",
 });
-console.log(toolResult.content);
-console.log("Tool calls:", toolResult.toolCalls);
+console.log(receiptResult.content);
+console.log("Tool calls:", receiptResult.toolCalls);
+
+// Tool calling without an image (e.g. locale-aware scheduling)
+const scheduleResult = await llm.generate({
+  prompt: "Check my current date, timezone, and locale, then draft a 3-day out-of-office reply starting today.",
+  tools: [{ type: "current_datetime" }],
+  toolChoice: "auto",
+});
+console.log(scheduleResult.content);
 
 // Use case & model target selection (e.g. content tagging adapter)
 const tagged = await llm.generate({
