@@ -374,26 +374,137 @@ private func makeGenerationOptions(
     )
 }
 
-/// Create a LanguageModelSession with optional system prompt and target.
+/// Thread-safe recorder for FoundationModels Tool invocations.
+private final class ToolCallRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [ToolCallDTO] = []
+    private let onToolCall: (@Sendable (ToolCallDTO) -> Void)?
+
+    init(onToolCall: (@Sendable (ToolCallDTO) -> Void)? = nil) {
+        self.onToolCall = onToolCall
+    }
+
+    func record(name: String, arguments: [String: String]) {
+        let call = ToolCallDTO(
+            id: "call_\(UUID().uuidString.prefix(8))",
+            name: name,
+            arguments: arguments
+        )
+        lock.lock()
+        calls.append(call)
+        lock.unlock()
+        onToolCall?(call)
+    }
+
+    func snapshot() -> [ToolCallDTO] {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+}
+
+/// Native FoundationModels Tool for OCR and barcode perception on attached images.
+private struct ImagePerceptionTool: FoundationModels.Tool {
+    let name: String
+    let description: String
+    let imageDataList: [Data]
+    let mode: String
+    let recorder: ToolCallRecorder
+    let maxCalls: Int?
+
+    var parameters: GenerationSchema {
+        let prop = DynamicGenerationSchema.Property(
+            name: "imageIndex",
+            description: "Zero-based index of the attached image to inspect (0 to \(max(0, imageDataList.count - 1))).",
+            schema: DynamicGenerationSchema(type: Int.self),
+            isOptional: false
+        )
+        let root = DynamicGenerationSchema(
+            name: "\(name)_args",
+            description: description,
+            properties: [prop]
+        )
+        return try! GenerationSchema(root: root, dependencies: [])
+    }
+
+    func call(arguments: GeneratedContent) async throws -> String {
+        if let maxCalls, recorder.snapshot().count >= maxCalls {
+            return "Tool call limit reached."
+        }
+        let idx = (try? arguments.value(Int.self, forProperty: "imageIndex")) ?? 0
+        guard idx >= 0, idx < imageDataList.count else {
+            return "Invalid imageIndex \(idx). Available range: 0..<\(imageDataList.count)."
+        }
+        recorder.record(name: name, arguments: ["imageIndex": String(idx)])
+        if mode == "ocr" {
+            let text = executeOCR(on: imageDataList[idx])
+            return text.isEmpty ? "No text detected." : text
+        } else {
+            let codes = executeBarcode(on: imageDataList[idx])
+            return codes.isEmpty ? "No barcodes detected." : codes
+        }
+    }
+}
+
+private func buildPerceptionTools(
+    from toolDTOs: [ToolDTO]?,
+    toolChoice: String?,
+    images: [ImageSourceDTO]?,
+    maxToolCalls: Int?,
+    recorder: ToolCallRecorder
+) -> [any FoundationModels.Tool] {
+    guard toolChoice != "none",
+          let toolDTOs, !toolDTOs.isEmpty,
+          let images, !images.isEmpty else {
+        return []
+    }
+    let imageDataList = images.compactMap { getImageData(from: $0) }
+    guard !imageDataList.isEmpty else { return [] }
+
+    var result: [any FoundationModels.Tool] = []
+    var seenModes: Set<String> = []
+    for tool in toolDTOs {
+        let toolName = (tool.name ?? tool.type).lowercased()
+        if (toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr") && !seenModes.contains("ocr") {
+            seenModes.insert("ocr")
+            result.append(ImagePerceptionTool(
+                name: "ocr",
+                description: tool.description ?? "Recognize printed and handwritten text in an attached image by imageIndex.",
+                imageDataList: imageDataList,
+                mode: "ocr",
+                recorder: recorder,
+                maxCalls: maxToolCalls
+            ))
+        } else if (toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode") && !seenModes.contains("barcode") {
+            seenModes.insert("barcode")
+            result.append(ImagePerceptionTool(
+                name: "barcode",
+                description: tool.description ?? "Detect and decode 1D/2D barcodes or QR codes in an attached image by imageIndex.",
+                imageDataList: imageDataList,
+                mode: "barcode",
+                recorder: recorder,
+                maxCalls: maxToolCalls
+            ))
+        }
+    }
+    return result
+}
+
+/// Create a LanguageModelSession with optional system prompt, tools, and target.
 private func makeSession(
     systemPrompt: String?,
     temperature: Double?,
     maxTokens: Int?,
     seed: UInt64?,
-    modelTarget: String? = nil
+    modelTarget: String? = nil,
+    tools: [any FoundationModels.Tool] = []
 ) -> LanguageModelSession {
     let model = SystemLanguageModel(guardrails: .default)
-    guard let systemPrompt, !systemPrompt.isEmpty else {
-        return LanguageModelSession(model: model)
-    }
-    let segment = Transcript.TextSegment(content: systemPrompt)
-    let instructions = Transcript.Instructions(
-        segments: [.text(segment)],
-        toolDefinitions: []
-    )
+    let instructions: String? = (systemPrompt?.isEmpty == false) ? systemPrompt : nil
     return LanguageModelSession(
         model: model,
-        transcript: Transcript(entries: [.instructions(instructions)])
+        tools: tools,
+        instructions: instructions
     )
 }
 
@@ -666,42 +777,20 @@ public func generate(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointe
         return errorCString("Failed to parse generate options")
     }
 
-    var toolCalls: [ToolCallDTO] = []
-    var augmentedPrompt = opts.prompt
-    if let tools = opts.tools, opts.toolChoice != "none" {
-        for tool in tools {
-            let toolName = (tool.name ?? tool.type).lowercased()
-            if toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr" {
-                if let images = opts.images, !images.isEmpty {
-                    for (idx, img) in images.enumerated() {
-                        if let data = getImageData(from: img) {
-                            let text = executeOCR(on: data)
-                            let callId = "call_\(UUID().uuidString.prefix(8))"
-                            toolCalls.append(ToolCallDTO(
-                                id: callId,
-                                name: "ocr",
-                                arguments: ["imageIndex": String(idx)]
-                            ))
-                            augmentedPrompt += "\n\n[Perception Tool: OCR Result for image \(idx)]\n\(text)"
-                        }
-                    }
-                }
-            } else if toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode" {
-                if let images = opts.images, !images.isEmpty {
-                    for (idx, img) in images.enumerated() {
-                        if let data = getImageData(from: img) {
-                            let codes = executeBarcode(on: data)
-                            let callId = "call_\(UUID().uuidString.prefix(8))"
-                            toolCalls.append(ToolCallDTO(
-                                id: callId,
-                                name: "barcode",
-                                arguments: ["imageIndex": String(idx)]
-                            ))
-                            augmentedPrompt += "\n\n[Perception Tool: Barcode Result for image \(idx)]\n\(codes)"
-                        }
-                    }
-                }
-            }
+    let recorder = ToolCallRecorder()
+    let perceptionTools = buildPerceptionTools(
+        from: opts.tools,
+        toolChoice: opts.toolChoice,
+        images: opts.images,
+        maxToolCalls: opts.maxToolCalls,
+        recorder: recorder
+    )
+
+    var promptWithImageHint = opts.prompt
+    if !perceptionTools.isEmpty, let imageCount = opts.images?.count, imageCount > 0 {
+        promptWithImageHint += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
+        if opts.toolChoice == "required" {
+            promptWithImageHint += "\nYou must invoke at least one available tool before answering."
         }
     }
 
@@ -712,7 +801,8 @@ public func generate(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointe
                 temperature: opts.temperature,
                 maxTokens: opts.maxTokens,
                 seed: opts.seed,
-                modelTarget: opts.modelTarget
+                modelTarget: opts.modelTarget,
+                tools: perceptionTools
             )
             let genOpts = makeGenerationOptions(
                 temperature: opts.temperature,
@@ -722,14 +812,14 @@ public func generate(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointe
             let _ = opts.images?.compactMap { makeImageSegment(from: $0) }
             if let generationSchema = buildGenerationSchema(from: opts.responseSchema?.rawJSON) {
                 let response = try await session.respond(
-                    to: augmentedPrompt,
+                    to: promptWithImageHint,
                     schema: generationSchema,
                     options: genOpts
                 )
                 return response.content.jsonString
             } else {
                 let promptText = preparePromptWithSchema(
-                    prompt: augmentedPrompt,
+                    prompt: promptWithImageHint,
                     schemaString: opts.responseSchema?.rawJSON
                 )
                 let response = try await session.respond(to: promptText, options: genOpts)
@@ -744,7 +834,7 @@ public func generate(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointe
             content: content,
             model: "apple-foundation-model",
             finishReason: "stop",
-            toolCalls: toolCalls,
+            toolCalls: recorder.snapshot(),
             usage: nil
         )
         return jsonCString(result)
@@ -768,67 +858,52 @@ public func generateStream(
         return -1
     }
 
+    let rawAddress = UInt(bitPattern: context)
+    let recorder = ToolCallRecorder { tc in
+        let stc = StreamToolCallDTO(toolCall: tc)
+        if let stcJSON = jsonCString(stc),
+           let ptr = UnsafeMutableRawPointer(bitPattern: rawAddress) {
+            callback(ptr, stcJSON)
+            free(stcJSON)
+        }
+    }
+    let perceptionTools = buildPerceptionTools(
+        from: opts.tools,
+        toolChoice: opts.toolChoice,
+        images: opts.images,
+        maxToolCalls: opts.maxToolCalls,
+        recorder: recorder
+    )
+
+    var promptWithImageHint = opts.prompt
+    if !perceptionTools.isEmpty, let imageCount = opts.images?.count, imageCount > 0 {
+        promptWithImageHint += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
+        if opts.toolChoice == "required" {
+            promptWithImageHint += "\nYou must invoke at least one available tool before answering."
+        }
+    }
+
     do {
         try runBlocking {
             let session = makeSession(
                 systemPrompt: opts.systemPrompt,
                 temperature: opts.temperature,
                 maxTokens: opts.maxTokens,
-                seed: opts.seed
+                seed: opts.seed,
+                modelTarget: opts.modelTarget,
+                tools: perceptionTools
             )
             let genOpts = makeGenerationOptions(
                 temperature: opts.temperature,
                 maxTokens: opts.maxTokens,
                 seed: opts.seed
             )
-            var toolCalls: [ToolCallDTO] = []
-            var augmentedPrompt = opts.prompt
-            if let tools = opts.tools, opts.toolChoice != "none" {
-                for tool in tools {
-                    let toolName = (tool.name ?? tool.type).lowercased()
-                    if toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr" {
-                        if let images = opts.images, !images.isEmpty {
-                            for (idx, img) in images.enumerated() {
-                                if let data = getImageData(from: img) {
-                                    let text = executeOCR(on: data)
-                                    let callId = "call_\(UUID().uuidString.prefix(8))"
-                                    let tc = ToolCallDTO(id: callId, name: "ocr", arguments: ["imageIndex": String(idx)])
-                                    toolCalls.append(tc)
-                                    let stc = StreamToolCallDTO(toolCall: tc)
-                                    if let stcJSON = jsonCString(stc) {
-                                        callback(context, stcJSON)
-                                        free(stcJSON)
-                                    }
-                                    augmentedPrompt += "\n\n[Perception Tool: OCR Result for image \(idx)]\n\(text)"
-                                }
-                            }
-                        }
-                    } else if toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode" {
-                        if let images = opts.images, !images.isEmpty {
-                            for (idx, img) in images.enumerated() {
-                                if let data = getImageData(from: img) {
-                                    let codes = executeBarcode(on: data)
-                                    let callId = "call_\(UUID().uuidString.prefix(8))"
-                                    let tc = ToolCallDTO(id: callId, name: "barcode", arguments: ["imageIndex": String(idx)])
-                                    toolCalls.append(tc)
-                                    let stc = StreamToolCallDTO(toolCall: tc)
-                                    if let stcJSON = jsonCString(stc) {
-                                        callback(context, stcJSON)
-                                        free(stcJSON)
-                                    }
-                                    augmentedPrompt += "\n\n[Perception Tool: Barcode Result for image \(idx)]\n\(codes)"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             let _ = opts.images?.compactMap { makeImageSegment(from: $0) }
             var previousContent = ""
 
             if let generationSchema = buildGenerationSchema(from: opts.responseSchema?.rawJSON) {
                 let stream = session.streamResponse(
-                    to: Prompt(augmentedPrompt),
+                    to: Prompt(promptWithImageHint),
                     schema: generationSchema,
                     options: genOpts
                 )
@@ -850,7 +925,7 @@ public func generateStream(
                 }
             } else {
                 let promptText = preparePromptWithSchema(
-                    prompt: augmentedPrompt,
+                    prompt: promptWithImageHint,
                     schemaString: opts.responseSchema?.rawJSON
                 )
                 let stream = session.streamResponse(to: promptText, options: genOpts)

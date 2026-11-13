@@ -1362,6 +1362,115 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
         }
         return try? GenerationSchema(root: root, dependencies: [])
     }
+
+    private final class ToolCallRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [[String: Any]] = []
+
+        func record(name: String, arguments: [String: Any]) {
+            let call: [String: Any] = [
+                "id": "call_\(UUID().uuidString.prefix(8))",
+                "name": name,
+                "arguments": arguments,
+            ]
+            lock.lock()
+            calls.append(call)
+            lock.unlock()
+        }
+
+        func snapshot() -> [[String: Any]] {
+            lock.lock()
+            defer { lock.unlock() }
+            return calls
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private struct ImagePerceptionTool: FoundationModels.Tool {
+        let name: String
+        let description: String
+        let imageSources: [ImageSourceArgs]
+        let mode: String
+        let recorder: ToolCallRecorder
+        let maxCalls: Int?
+        let execute: @Sendable (ImageSourceArgs) -> String
+
+        var parameters: GenerationSchema {
+            let prop = DynamicGenerationSchema.Property(
+                name: "imageIndex",
+                description: "Zero-based index of the attached image to inspect (0 to \(max(0, imageSources.count - 1))).",
+                schema: DynamicGenerationSchema(type: Int.self),
+                isOptional: false
+            )
+            let root = DynamicGenerationSchema(
+                name: "\(name)_args",
+                description: description,
+                properties: [prop]
+            )
+            return try! GenerationSchema(root: root, dependencies: [])
+        }
+
+        func call(arguments: GeneratedContent) async throws -> String {
+            if let maxCalls, recorder.snapshot().count >= maxCalls {
+                return "Tool call limit reached."
+            }
+            let idx = (try? arguments.value(Int.self, forProperty: "imageIndex")) ?? 0
+            guard idx >= 0, idx < imageSources.count else {
+                return "Invalid imageIndex \(idx). Available range: 0..<\(imageSources.count)."
+            }
+            recorder.record(name: name, arguments: ["imageIndex": idx])
+            let result = execute(imageSources[idx])
+            if mode == "ocr" {
+                return result.isEmpty ? "No text detected." : result
+            }
+            return result.isEmpty ? "No barcodes detected." : result
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func buildPerceptionTools(
+        from toolDTOs: [LlmToolArgs]?,
+        toolChoice: String?,
+        images: [ImageSourceArgs]?,
+        maxToolCalls: Int?,
+        recorder: ToolCallRecorder
+    ) -> [any FoundationModels.Tool] {
+        guard toolChoice != "none",
+              let toolDTOs, !toolDTOs.isEmpty,
+              let images, !images.isEmpty else {
+            return []
+        }
+
+        var result: [any FoundationModels.Tool] = []
+        var seenModes: Set<String> = []
+        for tool in toolDTOs {
+            let toolName = (tool.name ?? tool.type).lowercased()
+            if (toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr") && !seenModes.contains("ocr") {
+                seenModes.insert("ocr")
+                result.append(ImagePerceptionTool(
+                    name: "ocr",
+                    description: tool.description ?? "Recognize printed and handwritten text in an attached image by imageIndex.",
+                    imageSources: images,
+                    mode: "ocr",
+                    recorder: recorder,
+                    maxCalls: maxToolCalls,
+                    execute: { [self] src in self.executeOCR(from: src) }
+                ))
+            } else if (toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode") && !seenModes.contains("barcode") {
+                seenModes.insert("barcode")
+                result.append(ImagePerceptionTool(
+                    name: "barcode",
+                    description: tool.description ?? "Detect and decode 1D/2D barcodes or QR codes in an attached image by imageIndex.",
+                    imageSources: images,
+                    mode: "barcode",
+                    recorder: recorder,
+                    maxCalls: maxToolCalls,
+                    execute: { [self] src in self.executeBarcode(from: src) }
+                ))
+            }
+        }
+        return result
+    }
     #endif
 
     private func executeOCR(from source: ImageSourceArgs) -> String {
@@ -1697,13 +1806,18 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
 
             Task {
                 do {
-                    // systemPrompt instructions are intentionally dropped: the
-                    // iOS 26 FoundationModels LanguageModelSession takes a
-                    // @InstructionsBuilder result-builder closure, which the
-                    // hand-built Transcript.Instructions value does not satisfy.
-                    // Origa does not use LLM features; session keeps defaults.
+                    let recorder = ToolCallRecorder()
+                    let perceptionTools = self.buildPerceptionTools(
+                        from: args.options.tools,
+                        toolChoice: args.options.toolChoice,
+                        images: args.options.images,
+                        maxToolCalls: args.options.maxToolCalls,
+                        recorder: recorder
+                    )
+
+                    // systemPrompt instructions are intentionally dropped: see Bead gw8 (next).
                     let _ = args.options.systemPrompt
-                    let session = LanguageModelSession(model: model)
+                    let session = LanguageModelSession(model: model, tools: perceptionTools)
 
                     var genOpts = GenerationOptions()
                     if let temp = args.options.temperature {
@@ -1713,38 +1827,11 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
                         genOpts.maximumResponseTokens = maxTokens
                     }
 
-                    var toolCalls: [[String: Any]] = []
                     var augmentedPrompt = args.options.prompt
-                    if let tools = args.options.tools, args.options.toolChoice != "none" {
-                        for tool in tools {
-                            let toolName = (tool.name ?? tool.type).lowercased()
-                            if toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr" {
-                                if let images = args.options.images, !images.isEmpty {
-                                    for (idx, img) in images.enumerated() {
-                                        let text = self.executeOCR(from: img)
-                                        let callId = "call_\(UUID().uuidString.prefix(8))"
-                                        toolCalls.append([
-                                            "id": callId,
-                                            "name": "ocr",
-                                            "arguments": ["imageIndex": idx]
-                                        ])
-                                        augmentedPrompt += "\n\n[Perception Tool: OCR Result for image \(idx)]\n\(text)"
-                                    }
-                                }
-                            } else if toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode" {
-                                if let images = args.options.images, !images.isEmpty {
-                                    for (idx, img) in images.enumerated() {
-                                        let codes = self.executeBarcode(from: img)
-                                        let callId = "call_\(UUID().uuidString.prefix(8))"
-                                        toolCalls.append([
-                                            "id": callId,
-                                            "name": "barcode",
-                                            "arguments": ["imageIndex": idx]
-                                        ])
-                                        augmentedPrompt += "\n\n[Perception Tool: Barcode Result for image \(idx)]\n\(codes)"
-                                    }
-                                }
-                            }
+                    if !perceptionTools.isEmpty, let imageCount = args.options.images?.count, imageCount > 0 {
+                        augmentedPrompt += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
+                        if args.options.toolChoice == "required" {
+                            augmentedPrompt += "\nYou must invoke at least one available tool before answering."
                         }
                     }
 
@@ -1774,7 +1861,7 @@ Respond ONLY with a valid JSON object strictly conforming to the following JSON 
                         "content": content,
                         "model": "apple-foundation-model",
                         "finishReason": "stop",
-                        "toolCalls": toolCalls,
+                        "toolCalls": recorder.snapshot(),
                     ] as [String: Any])
                 } catch {
                     invoke.reject(mapLlmError(error))
