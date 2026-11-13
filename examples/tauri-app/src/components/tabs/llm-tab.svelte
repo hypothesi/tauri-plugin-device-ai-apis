@@ -48,13 +48,13 @@
       });
    }
 
-   const toolLabels = Object.freeze({
-      current_datetime: 'Checked local date & time',
-      identify_language: 'Identified text language',
-      read_clipboard: 'Read clipboard',
-      device_info: 'Checked device & OS info',
-      ocr: 'Extracted text from image',
-      barcode: 'Scanned barcode',
+   const toolMeta = Object.freeze({
+      current_datetime: { label: 'Checked local date & time', icon: 'lucide:calendar-clock' },
+      identify_language: { label: 'Identified text language', icon: 'lucide:languages' },
+      read_clipboard: { label: 'Read clipboard', icon: 'lucide:clipboard-check' },
+      device_info: { label: 'Checked device & OS info', icon: 'lucide:cpu' },
+      ocr: { label: 'Extracted text from image', icon: 'lucide:scan-text' },
+      barcode: { label: 'Scanned barcode', icon: 'lucide:qr-code' },
    });
 
    function formatToolArgs(args) {
@@ -84,14 +84,23 @@
       }
       const grouped = new Map();
       for (const call of calls) {
-         const baseLabel = toolLabels[call.name] ?? call.name;
+         const meta = toolMeta[call.name] ?? { label: call.name, icon: 'lucide:wrench' };
          const argText = formatToolArgs(call.arguments);
-         const text = argText ? `${baseLabel} (${argText})` : baseLabel;
-         grouped.set(text, (grouped.get(text) ?? 0) + 1);
+         const key = `${call.name}:${argText}`;
+         const existing = grouped.get(key);
+         if (existing) {
+            existing.count += 1;
+         } else {
+            grouped.set(key, {
+               key,
+               icon: meta.icon,
+               label: meta.label,
+               argText,
+               count: 1,
+            });
+         }
       }
-      return Array.from(grouped.entries()).map(([label, count]) => {
-         return count > 1 ? `${label} ×${count}` : label;
-      });
+      return Array.from(grouped.values());
    }
 </script>
 
@@ -282,9 +291,19 @@
                <span>Live tokens</span>
             </div>
             {#if llmStreamToolCalls?.length}
-               <div class='chip-list'>
-                  {#each summarizeToolCalls(llmStreamToolCalls) as label}
-                     <span>{label}</span>
+               <div class='tool-call-list'>
+                  {#each summarizeToolCalls(llmStreamToolCalls) as tool (tool.key)}
+                     <span class='tool-call-chip'>
+                        <Icon icon={tool.icon} class='tool-call-icon' />
+                        <span class='tool-call-label'>{tool.label}</span>
+                        {#if tool.argText}
+                           <span class='tool-call-args'>{tool.argText}</span>
+                        {/if}
+                        {#if tool.count > 1}
+                           <span class='tool-call-count'>×{tool.count}</span>
+                        {/if}
+                        <Icon icon='lucide:loader-2' class='tool-call-status tool-call-status--pending spin' />
+                     </span>
                   {/each}
                </div>
             {/if}
@@ -299,9 +318,19 @@
                <span>{llmResult.finishReason}</span>
             </div>
             {#if llmResult.toolCalls?.length}
-               <div class='chip-list'>
-                  {#each summarizeToolCalls(llmResult.toolCalls) as label}
-                     <span>{label}</span>
+               <div class='tool-call-list'>
+                  {#each summarizeToolCalls(llmResult.toolCalls) as tool (tool.key)}
+                     <span class='tool-call-chip'>
+                        <Icon icon={tool.icon} class='tool-call-icon' />
+                        <span class='tool-call-label'>{tool.label}</span>
+                        {#if tool.argText}
+                           <span class='tool-call-args'>{tool.argText}</span>
+                        {/if}
+                        {#if tool.count > 1}
+                           <span class='tool-call-count'>×{tool.count}</span>
+                        {/if}
+                        <Icon icon='lucide:check' class='tool-call-status' />
+                     </span>
                   {/each}
                </div>
             {/if}
@@ -577,6 +606,50 @@
          padding: 0.35rem 0.65rem;
          font-size: 0.8rem;
       }
+   }
+
+   .tool-call-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+   }
+
+   .tool-call-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.35rem 0.65rem;
+      border: 1px solid oklch(72% 0.14 215 / 26%);
+      border-radius: 0.55rem;
+      background: oklch(72% 0.14 215 / 10%);
+      color: var(--text);
+      font-size: 0.8rem;
+      font-weight: 500;
+
+      :global(.tool-call-icon) {
+         width: 0.95rem;
+         height: 0.95rem;
+         color: var(--accent);
+         flex-shrink: 0;
+      }
+
+      :global(.tool-call-status) {
+         width: 0.85rem;
+         height: 0.85rem;
+         color: var(--success);
+         flex-shrink: 0;
+      }
+
+      :global(.tool-call-status--pending) {
+         color: var(--accent);
+      }
+   }
+
+   .tool-call-args,
+   .tool-call-count {
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      font-weight: 400;
    }
 
    .field {
