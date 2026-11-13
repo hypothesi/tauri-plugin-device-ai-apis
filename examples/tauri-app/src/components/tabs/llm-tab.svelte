@@ -8,14 +8,19 @@
       llmSystemPrompt = $bindable(),
       llmTemperature = $bindable(),
       llmMaxTokens = $bindable(),
+      llmUseCase = $bindable(),
+      llmEnableOcrTool = $bindable(),
+      llmEnableBarcodeTool = $bindable(),
       llmChatInput = $bindable(),
       summarizeText = $bindable(),
       rewriteText = $bindable(),
       rewriteTone = $bindable(),
       llmAvailability,
       llmModelInfo,
+      llmImageName,
       llmResult,
       llmStreamContent,
+      llmStreamToolCalls,
       isGenerating,
       isStreaming,
       llmSessionId,
@@ -26,6 +31,9 @@
       rewriteResult,
       isRewriting,
       checkLlmAvailability,
+      handleLlmImage,
+      clearLlmImage,
+      loadLlmToolCallingExample,
       generateText,
       streamText,
       createLlmSession,
@@ -159,6 +167,45 @@
          </div>
       </div>
 
+      <div class='control-grid'>
+         <div class='field'>
+            <label for='llm-use-case'>Use case</label>
+            <select id='llm-use-case' bind:value={llmUseCase}>
+               <option value='general'>General</option>
+               <option value='contentTagging'>Content tagging</option>
+            </select>
+         </div>
+
+         <div class='field'>
+            <span>Perception tools (native FoundationModels.Tool)</span>
+            <div class='toggle-row'>
+               <label class='toggle-pill'>
+                  <input type='checkbox' bind:checked={llmEnableOcrTool} />
+                  <span>OCR</span>
+               </label>
+
+               <label class='toggle-pill'>
+                  <input type='checkbox' bind:checked={llmEnableBarcodeTool} />
+                  <span>Barcode</span>
+               </label>
+            </div>
+         </div>
+      </div>
+
+      <div class='field'>
+         <label for='llm-image-upload'>Optional image for tool calling</label>
+         <div class='actions-row'>
+            <input id='llm-image-upload' type='file' accept='image/*' onchange={handleLlmImage} />
+            {#if llmImageName}
+               <button type='button' onclick={clearLlmImage}>Clear ({llmImageName})</button>
+            {/if}
+            <button type='button' onclick={loadLlmToolCallingExample}>
+               <Icon icon='lucide:wand-2' />
+               Load tool calling example
+            </button>
+         </div>
+      </div>
+
       <div class='actions-row'>
          <button
             type='button'
@@ -184,12 +231,19 @@
          </button>
       </div>
 
-      {#if isStreaming && llmStreamContent}
+      {#if isStreaming && (llmStreamContent || llmStreamToolCalls?.length)}
          <div class='result-card'>
             <div class='result-header'>
                <h3>Streaming response</h3>
                <span>Live tokens</span>
             </div>
+            {#if llmStreamToolCalls?.length}
+               <div class='chip-list'>
+                  {#each llmStreamToolCalls as call}
+                     <span>Tool: {call.name} ({JSON.stringify(call.arguments)})</span>
+                  {/each}
+               </div>
+            {/if}
             <pre>{llmStreamContent}<span class='cursor'>▊</span></pre>
          </div>
       {/if}
@@ -200,6 +254,13 @@
                <h3>Generated output</h3>
                <span>{llmResult.finishReason}</span>
             </div>
+            {#if llmResult.toolCalls?.length}
+               <div class='chip-list'>
+                  {#each llmResult.toolCalls as call}
+                     <span>Tool: {call.name} ({JSON.stringify(call.arguments)})</span>
+                  {/each}
+               </div>
+            {/if}
             <pre>{llmResult.content}</pre>
 
             <div class='result-meta'>

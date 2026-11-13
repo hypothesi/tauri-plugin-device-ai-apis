@@ -326,9 +326,48 @@ const result = await llm.generate({
 });
 console.log(result.content);
 
+// Structured output (uses native GenerationSchema on Apple FoundationModels)
+interface Recipe {
+  title: string;
+  ingredients: string[];
+}
+const recipe = await llm.generateStructured<Recipe>(
+  "Provide a simple recipe for chocolate chip cookies.",
+  {
+    type: "object",
+    properties: {
+      title: { type: "string" },
+      ingredients: { type: "array", items: { type: "string" } },
+    },
+    required: ["title", "ingredients"],
+  },
+);
+console.log(recipe.title, recipe.ingredients);
+
+// Tool calling with perception tools (ocr / barcode)
+const toolResult = await llm.generate({
+  prompt: "Extract any text or barcodes from the attached image.",
+  images: [{ base64: "<base64-image>" }],
+  tools: [{ type: "ocr" }, { type: "barcode" }],
+  toolChoice: "auto",
+});
+console.log(toolResult.content);
+console.log("Tool calls:", toolResult.toolCalls);
+
+// Use case & model target selection (e.g. content tagging adapter)
+const tagged = await llm.generate({
+  prompt: "Classify the topics in this paragraph: ...",
+  useCase: "contentTagging",
+  modelTarget: "content-tagging",
+});
+console.log(tagged.content);
+
 // Streaming generation
 let streamed = "";
 await llm.generateStream({ prompt: "Write a short poem about the sea." }, (event) => {
+  if (event.type === "toolCall") {
+    console.log("Tool invoked:", event.toolCall.name, event.toolCall.arguments);
+  }
   if (event.type === "delta") streamed += event.content;
   if (event.type === "done") {
     console.log(streamed || event.content);

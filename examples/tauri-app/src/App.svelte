@@ -81,8 +81,14 @@
       llmSystemPrompt = $state(''),
       llmTemperature = $state(0.7),
       llmMaxTokens = $state(512),
+      llmUseCase = $state('general'),
+      llmEnableOcrTool = $state(false),
+      llmEnableBarcodeTool = $state(false),
+      llmImageBase64 = $state(null),
+      llmImageName = $state(''),
       llmResult = $state(null),
       llmStreamContent = $state(''),
+      llmStreamToolCalls = $state([]),
       isGenerating = $state(false),
       isStreaming = $state(false),
       llmSessionId = $state(null),
@@ -515,6 +521,53 @@
       }
    }
 
+   function buildLlmGenerateOptions() {
+      const tools = [];
+      if (llmEnableOcrTool) {
+         tools.push({ type: 'ocr' });
+      }
+      if (llmEnableBarcodeTool) {
+         tools.push({ type: 'barcode' });
+      }
+      return {
+         prompt: llmPrompt,
+         ...(llmSystemPrompt.trim() ? { systemPrompt: llmSystemPrompt } : {}),
+         ...(llmUseCase !== 'general' ? { useCase: llmUseCase } : {}),
+         ...(llmImageBase64 ? { images: [{ base64: llmImageBase64 }] } : {}),
+         ...(tools.length > 0 ? { tools, toolChoice: 'auto' } : {}),
+         temperature: llmTemperature,
+         maxTokens: llmMaxTokens,
+      };
+   }
+
+   async function handleLlmImage(event) {
+      const file = event.target.files?.[0];
+      if (!file) {
+         return;
+      }
+      try {
+         llmImageBase64 = await blobToBase64(file);
+         llmImageName = file.name;
+         log(`Attached image for LLM tools: ${file.name}`);
+      } catch (error) {
+         showError(getErrorMessage(error));
+      }
+   }
+
+   function clearLlmImage() {
+      llmImageBase64 = null;
+      llmImageName = '';
+   }
+
+   function loadLlmToolCallingExample() {
+      llmPrompt =
+         'Inspect the attached image using your available tools and summarize any text or barcodes found.';
+      llmEnableOcrTool = true;
+      llmEnableBarcodeTool = true;
+      llmUseCase = 'general';
+      log('Loaded LLM tool calling preset (attach an image and click Generate or Stream)');
+   }
+
    async function generateText() {
       if (isGenerating || !llmPrompt.trim()) {
          return;
@@ -526,12 +579,7 @@
       try {
          setProcessingStatus('Generating text...');
 
-         const options = {
-            prompt: llmPrompt,
-            ...(llmSystemPrompt.trim() ? { systemPrompt: llmSystemPrompt } : {}),
-            temperature: llmTemperature,
-            maxTokens: llmMaxTokens,
-         };
+         const options = buildLlmGenerateOptions();
 
          llmResult = await llm.generate(options);
          log(`Generated ${llmResult.content.length} chars (${llmResult.finishReason})`, 'success');
@@ -551,19 +599,21 @@
 
       isStreaming = true;
       llmStreamContent = '';
+      llmStreamToolCalls = [];
       llmResult = null;
 
       try {
          setProcessingStatus('Streaming response...');
 
-         const options = {
-            prompt: llmPrompt,
-            ...(llmSystemPrompt.trim() ? { systemPrompt: llmSystemPrompt } : {}),
-            temperature: llmTemperature,
-            maxTokens: llmMaxTokens,
-         };
+         const options = buildLlmGenerateOptions();
 
          await llm.generateStream(options, (event) => {
+            if (event.type === 'toolCall') {
+               llmStreamToolCalls = [...llmStreamToolCalls, event.toolCall];
+               log(`Tool called: ${event.toolCall.name}`, 'info');
+               return;
+            }
+
             if (event.type === 'delta') {
                llmStreamContent += event.content;
                return;
@@ -575,6 +625,7 @@
                   content: event.content,
                   model: '',
                   finishReason: event.finishReason,
+                  toolCalls: llmStreamToolCalls,
                   usage: event.usage,
                };
                log(
@@ -824,14 +875,19 @@
                bind:llmSystemPrompt
                bind:llmTemperature
                bind:llmMaxTokens
+               bind:llmUseCase
+               bind:llmEnableOcrTool
+               bind:llmEnableBarcodeTool
                bind:llmChatInput
                bind:summarizeText
                bind:rewriteText
                bind:rewriteTone
                {llmAvailability}
                {llmModelInfo}
+               {llmImageName}
                {llmResult}
                {llmStreamContent}
+               {llmStreamToolCalls}
                {isGenerating}
                {isStreaming}
                {llmSessionId}
@@ -842,6 +898,9 @@
                {rewriteResult}
                {isRewriting}
                checkLlmAvailability={checkLlmAvailability}
+               handleLlmImage={handleLlmImage}
+               clearLlmImage={clearLlmImage}
+               loadLlmToolCallingExample={loadLlmToolCallingExample}
                generateText={generateText}
                streamText={streamText}
                createLlmSession={createLlmSession}
