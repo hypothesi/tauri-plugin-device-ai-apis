@@ -27,7 +27,12 @@ _Note: Some features are still in development or have platform-specific limitati
 
 ## Requirements
 
-- **macOS:** Xcode Command Line Tools are required (`xcode-select --install`).
+* **macOS:** Xcode Command Line Tools are required (`xcode-select --install`).
+  Builds that compile the Swift bridge with the macOS 26 SDK require macOS 26+
+  to launch. The bridge targets macOS 26 and strongly links FoundationModels.
+  Capability checks cannot prevent a `dyld` failure on older macOS versions.
+  Missing SDK support produces compile-time LLM stubs, not runtime degradation
+  for a binary built with the bridge.
 
 ## Quick Start
 
@@ -35,7 +40,7 @@ Add `device-ai` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-device-ai = "0.1.1"
+device-ai = "0.3.0"
 ```
 
 ## Start with a capability check
@@ -80,11 +85,13 @@ provides them, and normalized bounding boxes.
 The capability response also reports whether a feature runs on device and whether it
 requires permission. Treat it as the source of truth for the current machine.
 
-- **Streaming Speech:** Native streaming speech recognition is not yet implemented.
-- **Translation:** Currently returns `FEATURE_NOT_AVAILABLE`.
+* **Streaming Speech:** macOS supports live microphone recognition.
+* **Translation:** macOS uses the Apple Translation framework and requires installed language models.
 - **Windows Synthesis:** Text-to-speech synthesizes but does not yet play audio directly.
 - **Windows LLM:** APIs are currently stubs awaiting Phi Silica bindings.
-- **Apple Intelligence:** LLM support requires macOS 15.1+ and the FoundationModels SDK.
+* **Apple Intelligence:** LLM support requires macOS 26+, Apple Intelligence enabled,
+  and its model downloaded. `capabilities().language_model` uses the same runtime
+  availability check as `llm().check_availability()`.
 
 Pass an `AudioSource` through `RecognitionOptions` for a file or the microphone. Use
 `voices()` before selecting a synthesis voice.

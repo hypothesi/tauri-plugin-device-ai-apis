@@ -37,7 +37,7 @@
     },
     "iOS": {
       "infoPlist": "Info.plist",
-      "minimumSystemVersion": "15.0"
+      "minimumSystemVersion": "26.0"
     }
   }
 }

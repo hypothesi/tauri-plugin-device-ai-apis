@@ -23,9 +23,20 @@ Legend: ✅ Implemented | ❌ Not Available
 \* Windows TTS completes synthesis, but the current Rust backend does not yet play the
 generated stream.
 
-† Requires macOS 26+ (Tahoe) or iOS 26+ with Apple FoundationModels. The feature
-compiles conditionally — if the SDK is not present, LLM commands return a "not available"
-error gracefully. Windows LLM (Phi Silica) is not yet accessible from Rust.
+† LLM access requires macOS 26+ (Tahoe) or iOS 26+ and a device with Apple
+Intelligence enabled and its model downloaded. Check the `languageModel` field from
+`getCapabilities()` or call `llm.checkAvailability()` before generating a response.
+
+On macOS, compiling the Swift bridge with the macOS 26 SDK sets a macOS 26 deployment
+target and strongly links FoundationModels. The resulting application requires macOS
+26+ to launch, even when it does not call an LLM API. Runtime capability checks cannot
+prevent a loader (`dyld`) failure on an older macOS version. Set your application's
+minimum macOS version to 26.0 when distributing this build.
+
+If Swift bridge compilation fails (for example, without the macOS 26 SDK), the Rust
+LLM implementation uses unavailable stubs. This compile-time fallback does not provide
+runtime compatibility for a binary built with the bridge. Windows LLM (Phi Silica) is
+not yet accessible from Rust.
 
 Linux is not currently supported due to the lack of a unified set of native AI
 APIs across distributions, but contributions to expand platform coverage are
@@ -488,7 +499,7 @@ Permission sets: `speech-recognition`, `speech-synthesis`, `vision-all`, `text-a
 
 ## Architecture
 
-The repository now has two Rust entry points:
+The repository has two Rust entry points:
 
 - `tauri-plugin-device-ai-apis`: Tauri plugin wiring, permissions, commands, and mobile host
   bridging
@@ -509,12 +520,15 @@ current gaps:
 
 - Android speech recognition and browser speech fallbacks may rely on platform/browser
   services rather than strictly on-device inference
-- Native streaming speech recognition (`speech_recognize_start` / `speech_recognize_stop`)
-  is not implemented yet
-- Translation commands exist in the API surface but currently return "not available"
+* macOS supports live microphone recognition through `speech_recognize_start` /
+  `speech_recognize_stop`
+* macOS translation uses Apple Translation and requires installed language models
 - Windows text-to-speech synthesizes successfully but does not yet play audio
 
 ## Manual verification
+
+The repository pins Rust 1.89.0 with `rust-toolchain.toml`. Run `npm run standards`
+to check Rust formatting, Clippy, and JavaScript linting.
 
 ### Direct library verification
 
@@ -544,8 +558,8 @@ cargo run -p device-ai --example device-ai -- llm-rewrite formal "hey wanna meet
 
 Use local audio/image assets that make sense for your host platform. This example is aimed
 at the direct desktop library (`device-ai` on macOS/Windows). Unsupported features should
-return explicit structured errors; for example, `speech-stream` is currently expected to
-report that native streaming recognition is not implemented.
+return explicit structured errors. `speech-stream` records live microphone input on
+macOS until the recognition session ends.
 
 ### Plugin + sample app verification
 
