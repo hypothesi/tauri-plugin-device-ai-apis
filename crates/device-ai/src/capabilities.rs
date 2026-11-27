@@ -11,6 +11,14 @@ use crate::models::{Capabilities, FeatureStatus};
 /// which AI features are available.
 #[cfg(target_os = "macos")]
 pub fn get_platform_capabilities() -> Capabilities {
+    let language_model = if crate::macos::llm_check_availability()
+        .is_ok_and(|availability| availability.available)
+    {
+        FeatureStatus::available_on_device(false)
+    } else {
+        FeatureStatus::unavailable()
+    };
+
     Capabilities {
         // SFSpeechRecognizer is now implemented
         speech_recognition: FeatureStatus::available_on_device(true),
@@ -28,8 +36,7 @@ pub fn get_platform_capabilities() -> Capabilities {
         language_identification: FeatureStatus::available_on_device(false),
         // Translation is supported via Apple Translation framework
         translation: FeatureStatus::available_on_device(false),
-        // FoundationModels requires macOS 26+ (detected at runtime)
-        language_model: FeatureStatus::unavailable(),
+        language_model,
     }
 }
 
@@ -94,6 +101,17 @@ pub fn get_platform_capabilities() -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_language_model_capability_matches_runtime_availability() {
+        let availability = crate::macos::llm_check_availability().unwrap();
+        let status = get_platform_capabilities().language_model;
+
+        assert_eq!(status.available, availability.available);
+        assert_eq!(status.on_device, availability.available);
+        assert!(!status.requires_permission);
+    }
 
     #[test]
     fn test_capabilities_serialization() {
