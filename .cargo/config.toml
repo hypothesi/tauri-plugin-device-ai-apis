@@ -1,2 +1,5 @@
 [alias]
 lint = "clippy -- -D warnings"
+
+[resolver]
+incompatible-rust-versions = "fallback"

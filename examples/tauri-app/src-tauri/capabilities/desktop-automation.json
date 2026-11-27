@@ -1,0 +1,15 @@
+{
+  "identifier": "desktop-automation",
+  "description": "Desktop automation bridge permissions",
+  "platforms": [
+    "macOS",
+    "windows",
+    "linux"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "mcp-bridge:default"
+  ]
+}

@@ -1,6 +1,10 @@
 fn main() {
     tauri_build::build();
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+
     // The device-ai-apis plugin links Swift code (for FoundationModels LLM support).
     // Swift runtime dylibs use @rpath install names, so we must add the toolchain's
     // Swift lib directory to the binary's rpath. This cannot be set from a library

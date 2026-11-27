@@ -13,6 +13,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.util.Base64
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
@@ -809,8 +810,8 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("FEATURE_NOT_AVAILABLE", "Translation not yet implemented - requires ML Kit Translation model download")
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
+    override fun onDestroy(activity: AppCompatActivity) {
+        super.onDestroy(activity)
         speechRecognizer?.destroy()
         textToSpeech?.shutdown()
     }

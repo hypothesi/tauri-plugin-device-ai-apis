@@ -10,7 +10,6 @@ use crate::Error;
 
 use windows::{
     core::HSTRING,
-    Foundation::IAsyncOperation,
     Globalization::Language,
     Graphics::Imaging::{BitmapDecoder, SoftwareBitmap},
     Media::{
@@ -18,24 +17,6 @@ use windows::{
     },
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
 };
-
-/// Block on a Windows async operation.
-fn block_on<T: windows::core::RuntimeType>(op: IAsyncOperation<T>) -> windows::core::Result<T> {
-    loop {
-        match op.Status()? {
-            windows::Foundation::AsyncStatus::Completed => return op.GetResults(),
-            windows::Foundation::AsyncStatus::Error => {
-                return Err(op.ErrorCode().unwrap_or(windows::core::HRESULT(-1)).into());
-            }
-            windows::Foundation::AsyncStatus::Canceled => {
-                return Err(windows::core::HRESULT(-1).into());
-            }
-            _ => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-    }
-}
 
 // =============================================================================
 // Speech Recognition
@@ -71,9 +52,11 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
                 message: format!("Failed to compile constraints: {}", e),
             })?;
 
-    let _compile_result = block_on(compile_op).map_err(|e| Error::SpeechRecognitionFailed {
-        message: format!("Failed to compile constraints: {}", e),
-    })?;
+    let _compile_result = compile_op
+        .join()
+        .map_err(|e| Error::SpeechRecognitionFailed {
+            message: format!("Failed to compile constraints: {}", e),
+        })?;
 
     // Start recognition
     let recognize_op = recognizer
@@ -82,9 +65,11 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
             message: format!("Failed to start recognition: {}", e),
         })?;
 
-    let result = block_on(recognize_op).map_err(|e| Error::SpeechRecognitionFailed {
-        message: format!("Recognition failed: {}", e),
-    })?;
+    let result = recognize_op
+        .join()
+        .map_err(|e| Error::SpeechRecognitionFailed {
+            message: format!("Recognition failed: {}", e),
+        })?;
 
     let status = result
         .Status()
@@ -176,7 +161,7 @@ pub fn speech_synthesize(text: &str, options: SynthesisOptions) -> crate::Result
             message: format!("Failed to start synthesis: {}", e),
         })?;
 
-    let _stream = block_on(synth_op).map_err(|e| Error::SpeechSynthesisFailed {
+    let _stream = synth_op.join().map_err(|e| Error::SpeechSynthesisFailed {
         message: format!("Synthesis failed: {}", e),
     })?;
 
@@ -279,9 +264,11 @@ pub fn vision_recognize_text(
             message: format!("Failed to start OCR: {}", e),
         })?;
 
-    let result = block_on(recognize_op).map_err(|e| Error::TextProcessingFailed {
-        message: format!("OCR failed: {}", e),
-    })?;
+    let result = recognize_op
+        .join()
+        .map_err(|e| Error::TextProcessingFailed {
+            message: format!("OCR failed: {}", e),
+        })?;
 
     let full_text = result.Text().map(|s| s.to_string()).unwrap_or_default();
 
@@ -386,30 +373,9 @@ fn load_software_bitmap(image: ImageSource) -> crate::Result<SoftwareBitmap> {
             message: format!("Failed to store: {}", e),
         })?;
 
-    // DataWriterStoreOperation is not IAsyncOperation — poll it directly.
-    loop {
-        let status = store_op
-            .Status()
-            .map_err(|e| Error::ImageProcessingFailed {
-                message: format!("Failed to get store status: {}", e),
-            })?;
-        match status {
-            windows::Foundation::AsyncStatus::Completed => break,
-            windows::Foundation::AsyncStatus::Error => {
-                return Err(Error::ImageProcessingFailed {
-                    message: "Failed to store data".to_string(),
-                })
-            }
-            windows::Foundation::AsyncStatus::Canceled => {
-                return Err(Error::ImageProcessingFailed {
-                    message: "Store operation cancelled".to_string(),
-                })
-            }
-            _ => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-    }
+    store_op.join().map_err(|e| Error::ImageProcessingFailed {
+        message: format!("Failed to store data: {e}"),
+    })?;
 
     // Seek to beginning
     stream.Seek(0).map_err(|e| Error::ImageProcessingFailed {
@@ -422,9 +388,11 @@ fn load_software_bitmap(image: ImageSource) -> crate::Result<SoftwareBitmap> {
             message: format!("Failed to create decoder: {}", e),
         })?;
 
-    let decoder = block_on(decoder_op).map_err(|e| Error::ImageProcessingFailed {
-        message: format!("Failed to decode image: {}", e),
-    })?;
+    let decoder = decoder_op
+        .join()
+        .map_err(|e| Error::ImageProcessingFailed {
+            message: format!("Failed to decode image: {}", e),
+        })?;
 
     // Get SoftwareBitmap
     let bitmap_op = decoder
@@ -433,7 +401,7 @@ fn load_software_bitmap(image: ImageSource) -> crate::Result<SoftwareBitmap> {
             message: format!("Failed to get bitmap: {}", e),
         })?;
 
-    let bitmap = block_on(bitmap_op).map_err(|e| Error::ImageProcessingFailed {
+    let bitmap = bitmap_op.join().map_err(|e| Error::ImageProcessingFailed {
         message: format!("Failed to get bitmap: {}", e),
     })?;
 
