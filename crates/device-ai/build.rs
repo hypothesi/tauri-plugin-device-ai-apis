@@ -35,7 +35,7 @@ mod macos {
         // Helps the linker find the .tbd (stub) files in the SDK.
         if let Ok(output) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
             let sdk_path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            println!("cargo:rustc-link-search=native={}/usr/lib/swift", sdk_path);
+            println!("cargo:rustc-link-search=native={sdk_path}/usr/lib/swift");
         }
 
         compile_swift_bridges();

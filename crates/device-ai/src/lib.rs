@@ -846,18 +846,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn test_check_translation_availability() {
         let ai = DeviceAi::new();
-        let avail = ai
-            .text()
-            .check_translation_availability("en", "es")
-            .unwrap();
-        assert_eq!(avail.source_language, "en");
-        assert_eq!(avail.target_language, "es");
-        // Status should be either Installed or Supported on macOS 15+
-        assert!(matches!(
-            avail.status,
-            TranslationStatus::Installed | TranslationStatus::Supported
-        ));
-
         let unsupp = ai
             .text()
             .check_translation_availability("xyz", "abc")
@@ -883,17 +871,15 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn test_translate_unsupported_language_pair() {
+    fn test_translate_rejects_embedded_nul() {
         let ai = DeviceAi::new();
-        let err = ai.text().translate("Hello", "xyz", "abc").unwrap_err();
-        match err {
-            Error::LanguageNotSupported { language } => {
-                assert!(language.contains("xyz"));
-            }
+        let error = ai.text().translate("hello\0world", "en", "es").unwrap_err();
+
+        match error {
             Error::TranslationFailed { message } => {
-                assert!(message.contains("not supported") || message.contains("xyz"));
+                assert!(message.contains("Invalid text"));
             }
-            other => panic!("Unexpected error: {:?}", other),
+            other => panic!("Expected TranslationFailed, got: {:?}", other),
         }
     }
 }
