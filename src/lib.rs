@@ -62,8 +62,8 @@
 //! ```
 
 use tauri::{
-    plugin::{Builder, TauriPlugin},
-    Manager, Runtime,
+   Manager, Runtime,
+   plugin::{Builder, TauriPlugin},
 };
 
 pub use device_ai::*;
@@ -84,55 +84,55 @@ use mobile::DeviceAiApis;
 
 /// Extensions to [`tauri::App`], [`tauri::AppHandle`] and [`tauri::Window`] to access the device-ai-apis APIs.
 pub trait DeviceAiApisExt<R: Runtime> {
-    fn device_ai_apis(&self) -> &DeviceAiApis<R>;
+   fn device_ai_apis(&self) -> &DeviceAiApis<R>;
 }
 
 impl<R: Runtime, T: Manager<R>> DeviceAiApisExt<R> for T {
-    fn device_ai_apis(&self) -> &DeviceAiApis<R> {
-        self.state::<DeviceAiApis<R>>().inner()
-    }
+   fn device_ai_apis(&self) -> &DeviceAiApis<R> {
+      self.state::<DeviceAiApis<R>>().inner()
+   }
 }
 
 /// Initializes the plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
-    Builder::new("device-ai-apis")
-        .invoke_handler(tauri::generate_handler![
-            // Capabilities
-            commands::get_capabilities,
-            // Speech
-            commands::speech_recognize,
-            commands::speech_recognize_start,
-            commands::speech_recognize_stop,
-            commands::speech_synthesize,
-            commands::speech_get_voices,
-            // Vision
-            commands::vision_recognize_text,
-            commands::vision_detect_barcodes,
-            commands::vision_detect_faces,
-            commands::vision_classify_image,
-            // Text
-            commands::text_identify_language,
-            commands::text_check_translation_availability,
-            commands::text_translate,
-            // LLM
-            commands::llm_check_availability,
-            commands::llm_get_model_info,
-            commands::llm_generate,
-            commands::llm_generate_stream,
-            commands::llm_create_session,
-            commands::llm_session_send,
-            commands::llm_session_send_stream,
-            commands::llm_destroy_session,
-            commands::llm_summarize,
-            commands::llm_rewrite,
-        ])
-        .setup(|app, api| {
-            #[cfg(mobile)]
-            let device_ai_apis = mobile::init(app, api)?;
-            #[cfg(desktop)]
-            let device_ai_apis = desktop::init(app, api)?;
-            app.manage(device_ai_apis);
-            Ok(())
-        })
-        .build()
+   Builder::new("device-ai-apis")
+      .invoke_handler(tauri::generate_handler![
+         // Capabilities
+         commands::get_capabilities,
+         // Speech
+         commands::speech_recognize,
+         commands::speech_recognize_start,
+         commands::speech_recognize_stop,
+         commands::speech_synthesize,
+         commands::speech_get_voices,
+         // Vision
+         commands::vision_recognize_text,
+         commands::vision_detect_barcodes,
+         commands::vision_detect_faces,
+         commands::vision_classify_image,
+         // Text
+         commands::text_identify_language,
+         commands::text_check_translation_availability,
+         commands::text_translate,
+         // LLM
+         commands::llm_check_availability,
+         commands::llm_get_model_info,
+         commands::llm_generate,
+         commands::llm_generate_stream,
+         commands::llm_create_session,
+         commands::llm_session_send,
+         commands::llm_session_send_stream,
+         commands::llm_destroy_session,
+         commands::llm_summarize,
+         commands::llm_rewrite,
+      ])
+      .setup(|app, api| {
+         #[cfg(mobile)]
+         let device_ai_apis = mobile::init(app, api)?;
+         #[cfg(desktop)]
+         let device_ai_apis = desktop::init(app, api)?;
+         app.manage(device_ai_apis);
+         Ok(())
+      })
+      .build()
 }

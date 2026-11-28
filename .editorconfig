@@ -12,9 +12,8 @@ trim_trailing_whitespace = true
 [*.md]
 trim_trailing_whitespace = false
 
-# Rust files generally use 4 spaces indentation
 [*.rs]
-indent_size = 4
+indent_size = 3
 
 # Makefiles always use tabs
 [Makefile]

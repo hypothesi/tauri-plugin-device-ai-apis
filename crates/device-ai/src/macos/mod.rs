@@ -29,10 +29,10 @@ pub use vision::*;
 /// Strips a `data:...;base64,` prefix when present.
 #[cfg(any(feature = "speech", feature = "vision"))]
 fn decode_base64(data: &str) -> Option<Vec<u8>> {
-    use base64::Engine;
+   use base64::Engine;
 
-    let encoded = data.split_once(',').map_or(data, |(_, encoded)| encoded);
-    base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()
+   let encoded = data.split_once(',').map_or(data, |(_, encoded)| encoded);
+   base64::engine::general_purpose::STANDARD
+      .decode(encoded)
+      .ok()
 }
