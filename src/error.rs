@@ -14,6 +14,9 @@ struct RejectionEnvelope {
 /// of a native `reject` call never reaches Rust. The native plugins therefore send
 /// details inside `message`, as the JSON object `{"message": "...", "details": {...}}`.
 /// A message that is not such an object is plain text with no details.
+///
+/// The native text is kept as the error's message, because it can say more than the
+/// typed error does (for example, which Gradle dependency enables an OCR script).
 pub(crate) fn from_native_rejection(code: Option<&str>, message: Option<String>) -> Error {
    let message = message.unwrap_or_default();
 
@@ -21,9 +24,19 @@ pub(crate) fn from_native_rejection(code: Option<&str>, message: Option<String>)
       return Error::Platform(message);
    };
 
-   match serde_json::from_str::<RejectionEnvelope>(&message) {
-      Ok(envelope) => Error::from_code(code, envelope.message, envelope.details),
-      Err(_) => Error::from_code(code, message, None),
+   let (message, details) = match serde_json::from_str::<RejectionEnvelope>(&message) {
+      Ok(envelope) => (envelope.message, envelope.details),
+      Err(_) => (message, None),
+   };
+   let kind = Error::from_code(code, message.clone(), details);
+
+   if message.is_empty() || matches!(kind, Error::Platform(_)) {
+      return kind;
+   }
+
+   Error::Reported {
+      kind: Box::new(kind),
+      message,
    }
 }
 
@@ -32,11 +45,14 @@ mod tests {
    use super::*;
 
    #[test]
-   fn native_rejection_keeps_its_code_for_javascript() {
-      let error = from_native_rejection(Some("PERMISSION_DENIED"), Some("microphone".to_string()));
+   fn native_rejection_keeps_its_code_and_wording_for_javascript() {
+      let error = from_native_rejection(
+         Some("PERMISSION_DENIED"),
+         Some("Microphone access was denied".to_string()),
+      );
 
-      assert!(matches!(error, Error::PermissionDenied { .. }));
       assert_eq!(error.code(), "PERMISSION_DENIED");
+      assert_eq!(error.to_string(), "Microphone access was denied");
    }
 
    #[test]
@@ -47,6 +63,7 @@ mod tests {
       let details = error.details().expect("model errors carry details");
 
       assert_eq!(error.code(), "MODEL_NOT_INSTALLED");
+      assert_eq!(error.to_string(), "Translation model is not installed");
       assert_eq!(details.source_language.as_deref(), Some("en"));
       assert_eq!(details.target_language.as_deref(), Some("ja"));
    }

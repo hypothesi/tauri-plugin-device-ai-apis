@@ -78,6 +78,14 @@ pub enum Error {
    #[error("Platform error: {0}")]
    Platform(String),
 
+   /// An error that a native plugin reported in its own words.
+   ///
+   /// `kind` is the typed error it corresponds to and supplies the code and details.
+   /// `message` is the native text, which can say more than the typed error does, such
+   /// as which dependency the host application has to add.
+   #[error("{message}")]
+   Reported { kind: Box<Error>, message: String },
+
    #[error(transparent)]
    Io(#[from] std::io::Error),
 }
@@ -107,6 +115,7 @@ impl Error {
          Error::LlmToolExecutionFailed { .. } => "LLM_TOOL_EXECUTION_FAILED",
          Error::InvalidArgument { .. } => "INVALID_ARGUMENTS",
          Error::Platform(_) => "PLATFORM_ERROR",
+         Error::Reported { kind, .. } => kind.code(),
          Error::Io(_) => "IO_ERROR",
       }
    }
@@ -219,6 +228,7 @@ impl Error {
             reason: Some(message.clone()),
             ..Default::default()
          }),
+         Error::Reported { kind, .. } => kind.details(),
          _ => None,
       }
    }
@@ -598,6 +608,24 @@ mod tests {
       );
 
       assert_eq!(error.details(), Some(details));
+   }
+
+   #[test]
+   fn test_reported_error_keeps_the_native_message_with_the_typed_code_and_details() {
+      let error = Error::Reported {
+         kind: Box::new(Error::FeatureNotAvailable {
+            feature: "textRecognition".to_string(),
+         }),
+         message: "Add com.google.mlkit:text-recognition-japanese to the app".to_string(),
+      };
+      let value: serde_json::Value = serde_json::to_value(&error).unwrap();
+
+      assert_eq!(value["code"], "FEATURE_NOT_AVAILABLE");
+      assert_eq!(
+         value["message"],
+         "Add com.google.mlkit:text-recognition-japanese to the app"
+      );
+      assert_eq!(value["details"]["feature"], "textRecognition");
    }
 
    #[test]
