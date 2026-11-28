@@ -58,7 +58,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! tauri-plugin-device-ai-apis = { version = "0.3", default-features = false, features = ["speech", "vision", "text"] }
+//! tauri-plugin-device-ai-apis = { version = "0.4", default-features = false, features = ["speech", "vision", "text"] }
 //! ```
 
 use tauri::{

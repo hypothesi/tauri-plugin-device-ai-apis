@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-device-ai-apis"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["Hypothesi"]
 description = "A Tauri plugin for cross-platform on-device AI: speech, vision, language identification, translation, and language models"
 edition = "2024"
@@ -54,7 +54,7 @@ llm = ["device-ai/llm"]
 
 [dependencies]
 tauri = { version = "=2.11.6" }
-device-ai = { version = "=0.3.0", path = "crates/device-ai", default-features = false }
+device-ai = { version = "=0.4.0", path = "crates/device-ai", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 

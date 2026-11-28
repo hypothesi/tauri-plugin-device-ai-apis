@@ -52,7 +52,7 @@ All features are on by default. A disabled feature removes its code, and its API
 
 ```toml
 [dependencies]
-device-ai = { version = "0.3", default-features = false, features = ["speech", "vision"] }
+device-ai = { version = "0.4", default-features = false, features = ["speech", "vision"] }
 ```
 
 ## Requirements on macOS
@@ -91,7 +91,7 @@ Add `device-ai` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-device-ai = "0.3.0"
+device-ai = "0.4.0"
 ```
 
 Create one `DeviceAi` value, inspect the capability you need, then make the call. This

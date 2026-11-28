@@ -52,7 +52,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! device-ai = { version = "0.3", default-features = false, features = ["speech", "vision"] }
+//! device-ai = { version = "0.4", default-features = false, features = ["speech", "vision"] }
 //! ```
 //!
 //! | Feature | Enables | macOS frameworks |

@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "device-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -3372,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-device-ai-apis"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "device-ai",
  "serde",

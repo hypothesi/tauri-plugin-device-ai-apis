@@ -165,7 +165,7 @@ reports it as unavailable. In the `device-ai` crate, the matching accessor, such
 
 ```toml
 [dependencies]
-tauri-plugin-device-ai-apis = { version = "0.3", default-features = false, features = ["speech", "vision"] }
+tauri-plugin-device-ai-apis = { version = "0.4", default-features = false, features = ["speech", "vision"] }
 ```
 
 ### Rust library
@@ -176,7 +176,7 @@ README has the details.
 
 ```toml
 [dependencies]
-device-ai = "0.3"
+device-ai = "0.4"
 ```
 
 ```rust

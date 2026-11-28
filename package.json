@@ -1,6 +1,6 @@
 {
    "name": "@hypothesi/tauri-plugin-device-ai-apis",
-   "version": "0.3.0",
+   "version": "0.4.0",
    "description": "Tauri plugin for on-device AI APIs: speech recognition, text-to-speech, LLM prompting, translation, OCR, barcode detection, face detection, image classification, and language identification.",
    "keywords": [
       "ai",
