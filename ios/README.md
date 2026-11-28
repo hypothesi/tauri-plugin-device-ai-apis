@@ -30,6 +30,7 @@ This directory contains the Swift side of the Tauri mobile plugin. The root
   0 or 1
 * Barcode formats that the plugin does not name are reported as `unknown`. An EAN-13 code
   that starts with 0 is reported as `upc_a`
+* `speechSynthesize` rejects an unknown `voice` id with `INVALID_ARGUMENTS`
 * Speech recognition asks for speech recognition and microphone permission, records from
   one microphone session at a time, and restores the previous audio session afterwards.
   `speechRecognize` also accepts an audio file, base64 audio, or bytes
@@ -38,9 +39,9 @@ This directory contains the Swift side of the Tauri mobile plugin. The root
   silence, using the limits in `crates/device-ai/src/speech_live_ctrl.rs`. With
   `continuous`, it keeps listening for further utterances until no speech is heard
 * `llmGenerateStream` and `llmSessionSendStream` send `LlmStreamEvent` objects to the
-  `onEvent` channel. Only the built-in tools can run, the model does not accept images
-  (only the `ocr` and `barcode` tools read them), and `private-cloud-compute` is rejected
-  because it has no public API. Token usage is reported on iOS 26.4 and later
+  `onEvent` channel. The model does not accept images; only the `ocr` and `barcode` tools
+  read them. An unknown model target or tool type is rejected with `INVALID_ARGUMENTS`.
+  Token usage is reported on iOS 26.4 and later
 
 ## Build and test
 

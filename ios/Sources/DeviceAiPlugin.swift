@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreML
 import NaturalLanguage
 import Speech
 import Tauri
@@ -1017,6 +1018,25 @@ private func imageRequestHandler(for image: LoadedImage) -> VNImageRequestHandle
     return VNImageRequestHandler(cgImage: image.cgImage, orientation: image.orientation, options: [:])
 }
 
+/// The simulator has no Neural Engine or usable GPU for Vision, and face requests fail
+/// there with "Could not create inference context" unless they run on the CPU.
+private func runOnCPUInSimulator(_ request: VNRequest) {
+    #if targetEnvironment(simulator)
+    if #available(iOS 17.0, *) {
+        let stages = (try? request.supportedComputeStageDevices) ?? [:]
+        for (stage, devices) in stages {
+            let cpu = devices.first { device in
+                if case .cpu = device { return true }
+                return false
+            }
+            request.setComputeDevice(cpu, for: stage)
+        }
+    } else {
+        request.usesCPUOnly = true
+    }
+    #endif
+}
+
 /// Converts a Vision rectangle (normalized, bottom-left origin) to the plugin's
 /// normalized top-left origin.
 func topLeftBoundingBox(fromVision rect: CGRect) -> BoundingBox {
@@ -1261,22 +1281,17 @@ private struct ResolvedTool {
     let description: String?
 }
 
-/// Validates the requested tools. Only built-in tools can run on iOS, and the model cannot
-/// see images, so images are accepted only as input for the `ocr` and `barcode` tools.
+/// Validates the requested tools. The model cannot see images, so images are accepted only
+/// as input for the `ocr` and `barcode` tools.
 private func resolveTools(_ tools: [ToolArgs]?, toolChoice: String?, imageCount: Int, acceptsImages: Bool) throws -> [ResolvedTool] {
     var resolved: [ResolvedTool] = []
 
     for tool in tools ?? [] {
-        let label = tool.name ?? tool.type
-        let kind = tool.type.lowercased() == "custom"
-            ? nil
-            : BuiltInToolKind(alias: tool.type) ?? tool.name.flatMap { name in BuiltInToolKind(alias: name) }
-
-        guard let kind = kind else {
+        guard let kind = BuiltInToolKind(alias: tool.type) else {
             throw invalidArguments(
-                "Tool '\(label)' is not supported on iOS. Only the built-in tools ocr, barcode, identify_language, "
-                    + "current_datetime, read_clipboard and device_info can run.",
-                details: ["toolName": label]
+                "Unknown tool type '\(tool.type)'. The tool types are ocr, barcode, identify_language, "
+                    + "current_datetime, read_clipboard and device_info.",
+                details: ["toolName": tool.name ?? tool.type]
             )
         }
 
@@ -1632,8 +1647,6 @@ private func makeSystemLanguageModel(modelTarget: String?, useCase: String?) thr
         break
     case "content-tagging", "contenttagging":
         isContentTagging = true
-    case "private-cloud-compute":
-        throw invalidArguments("The 'private-cloud-compute' model target has no public API on iOS. Use 'system' or 'content-tagging'.")
     case let other?:
         throw invalidArguments("Unknown model target '\(other)'. Use 'system' or 'content-tagging'.")
     }
@@ -2057,7 +2070,11 @@ class DeviceAiPlugin: Plugin {
         let utterance = AVSpeechUtterance(string: args.text)
 
         if let voiceId = args.options?.voice {
-            utterance.voice = AVSpeechSynthesisVoice(identifier: voiceId)
+            guard let voice = AVSpeechSynthesisVoice(identifier: voiceId) else {
+                invoke.reject(invalidArguments("Unknown voice: \(voiceId)"))
+                return
+            }
+            utterance.voice = voice
         }
 
         if let rate = args.options?.rate {
@@ -2189,16 +2206,26 @@ class DeviceAiPlugin: Plugin {
 
         let detectLandmarks = args.options?.detectLandmarks ?? false
         let classifyAttributes = args.options?.classifyAttributes ?? false
-        let request: VNImageBasedRequest = detectLandmarks ? VNDetectFaceLandmarksRequest() : VNDetectFaceRectanglesRequest()
+        let handler = imageRequestHandler(for: image)
+        let rectanglesRequest = VNDetectFaceRectanglesRequest()
+        let landmarksRequest = VNDetectFaceLandmarksRequest()
+        runOnCPUInSimulator(rectanglesRequest)
+        runOnCPUInSimulator(landmarksRequest)
 
         do {
-            try imageRequestHandler(for: image).perform([request])
+            try handler.perform([rectanglesRequest])
+            if detectLandmarks {
+                // Run on its own, the landmarks request reports roll and yaw as 0. Feeding it
+                // the rectangle observations keeps the box and angles identical either way.
+                landmarksRequest.inputFaceObservations = rectanglesRequest.results ?? []
+                try handler.perform([landmarksRequest])
+            }
         } catch {
             invoke.reject(imageProcessingFailed(error.localizedDescription))
             return
         }
 
-        let observations = (request.results as? [VNFaceObservation]) ?? []
+        let observations = (detectLandmarks ? landmarksRequest.results : rectanglesRequest.results) ?? []
         let attributeCandidates = classifyAttributes && !observations.isEmpty ? detectFaceAttributes(in: image) : []
 
         let faces: [Face] = observations.map { observation in
@@ -2391,7 +2418,6 @@ class DeviceAiPlugin: Plugin {
                 "topKSupport": true,
                 "summarize": true,
                 "rewrite": true,
-                "multimodal": false,
                 "structuredOutput": true,
                 "toolCalling": true,
             ] as [String: Any],
