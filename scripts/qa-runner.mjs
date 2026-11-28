@@ -171,10 +171,28 @@ function evaluate(socket, script) {
 }
 
 /**
+ * Entrance animations wait for a rendered frame, and a window that is not on screen gets
+ * none, so a capture could show a page whose content has not appeared yet. Animations
+ * that repeat forever, such as spinners, have no end to skip to and are left alone.
+ *
+ * @param {WebSocket} socket
+ */
+function finishEntrances(socket) {
+   return evaluate(
+      socket,
+      "for (const animation of document.getAnimations()) {" +
+         " if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) { animation.finish(); }" +
+         " } return true;",
+   );
+}
+
+/**
  * @param {WebSocket} socket
  * @param {string} name
  */
 async function saveScreenshot(socket, name) {
+   await finishEntrances(socket);
+
    const response = await send(socket, "capture_native_screenshot", { format: "png" }),
       dataURL = typeof response === "string" ? response : response.dataUrl,
       filePath = path.join(outputDir, name);

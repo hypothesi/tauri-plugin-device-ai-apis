@@ -79,6 +79,8 @@
          gap: var(--space-3);
          padding: var(--space-3) 0;
 
+         @include enter;
+
          & + & {
             border-top: 1px solid var(--color-border);
          }

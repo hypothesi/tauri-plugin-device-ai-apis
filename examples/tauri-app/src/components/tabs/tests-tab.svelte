@@ -205,6 +205,8 @@
 
       &-note {
          color: var(--color-text-muted);
+
+         @include enter;
       }
 
       &-list {
@@ -217,6 +219,8 @@
          background: var(--color-surface);
          box-shadow: var(--shadow-1);
          list-style: none;
+
+         @include enter;
       }
 
       // The name and details move under the status when they would otherwise get a
@@ -227,9 +231,24 @@
          align-items: baseline;
          gap: var(--space-2) var(--space-3);
          padding: var(--space-3) var(--space-4);
+         transition: background-color var(--duration-normal) var(--easing-standard);
 
          & + & {
             border-top: 1px solid var(--color-border);
+         }
+
+         &[data-status='running'] {
+            background: var(--area-subtle);
+         }
+
+         &:first-child {
+            border-start-start-radius: inherit;
+            border-start-end-radius: inherit;
+         }
+
+         &:last-child {
+            border-end-start-radius: inherit;
+            border-end-end-radius: inherit;
          }
       }
 
@@ -257,6 +276,15 @@
 
          &--danger {
             color: var(--color-danger);
+         }
+
+         // A finished test's icon is a new element, so this runs as each result arrives.
+         &--success,
+         &--warning,
+         &--danger {
+            :global(.icon) {
+               @include pop;
+            }
          }
       }
 

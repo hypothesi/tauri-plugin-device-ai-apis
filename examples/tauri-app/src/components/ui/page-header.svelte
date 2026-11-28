@@ -79,6 +79,8 @@
          border-radius: var(--radius-md);
          background: var(--area-subtle);
          color: var(--area-strong);
+
+         @include pop;
       }
 
       &-text {
@@ -87,6 +89,8 @@
          flex-direction: column;
          gap: 0.125rem;
          min-width: 0;
+
+         @include enter;
       }
 
       &-titleRow {
@@ -119,6 +123,7 @@
          display: flex;
          align-items: center;
          gap: var(--space-2);
+         animation: fade-in var(--duration-enter) var(--easing-standard) backwards;
       }
 
       // A hairline under the header with a short lead in the area color: the one
@@ -132,6 +137,8 @@
       &-ruleLead {
          width: var(--size-rule-lead);
          background: var(--area-solid);
+         transform-origin: left;
+         animation: grow-inline calc(var(--duration-enter) * 1.5) var(--easing-standard) var(--duration-stagger) backwards;
       }
    }
 </style>

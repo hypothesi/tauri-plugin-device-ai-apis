@@ -1,4 +1,6 @@
 <script>
+   import { createSlidingIndicator } from '../../lib/motion.js';
+
    /**
     * A WAI-ARIA tab list with roving focus: Tab enters the list once, the arrow keys,
     * Home and End move between tabs. The parent renders each panel with
@@ -15,7 +17,8 @@
    let { items, value = $bindable(), idPrefix, label } = $props();
 
    /** @type {HTMLButtonElement[]} */
-   const buttons = [];
+   const buttons = [],
+         [ send, receive ] = createSlidingIndicator();
 
    /** @param {number} index */
    function select(index) {
@@ -65,6 +68,9 @@
             handleKeydown(event, index);
          }}
       >
+         {#if value === item.id}
+            <span class='segmentedTabs-indicator' in:receive={{ key: 'selected' }} out:send={{ key: 'selected' }}></span>
+         {/if}
          {item.label}
       </button>
    {/each}
@@ -84,7 +90,14 @@
       border-radius: var(--radius-md);
       background: var(--color-inset);
 
+      @include enter;
+
+      // `isolation` lets the indicator sit behind the label without going behind the
+      // track.
       &-tab {
+         position: relative;
+         isolation: isolate;
+         flex: none;
          min-height: calc(var(--size-control) - var(--space-1));
          padding: 0 var(--space-3);
          border: 1px solid transparent;
@@ -92,22 +105,29 @@
          background: transparent;
          color: var(--color-text-muted);
          font-weight: var(--font-weight-medium);
+         white-space: nowrap;
          cursor: pointer;
+         transition: color var(--duration-fast) var(--easing-standard);
          user-select: none;
 
          @include hover {
             color: var(--color-text);
          }
 
-         flex: none;
-         white-space: nowrap;
-
          &[aria-selected='true'] {
-            border-color: var(--color-border);
-            background: var(--color-surface);
             color: var(--area-strong);
-            box-shadow: var(--shadow-1);
          }
+      }
+
+      // Covers the tab's transparent border too, so the highlight is as large as the tab.
+      &-indicator {
+         position: absolute;
+         z-index: -1;
+         inset: -1px;
+         border: 1px solid var(--color-border);
+         border-radius: inherit;
+         background: var(--color-surface);
+         box-shadow: var(--shadow-1);
       }
    }
 </style>

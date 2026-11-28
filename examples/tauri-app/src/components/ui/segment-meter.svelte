@@ -16,8 +16,11 @@
 </script>
 
 <span class='segmentMeter' role='img' aria-label={label}>
-   {#each segments as segment (segment.key)}
-      <span class={['segmentMeter-segment', `segmentMeter-segment--${segment.tone}`, segment.area && `area--${segment.area}`]}></span>
+   {#each segments as segment, index (segment.key)}
+      <span
+         class={['segmentMeter-segment', `segmentMeter-segment--${segment.tone}`, segment.area && `area--${segment.area}`]}
+         style:--segment-index={index}
+      ></span>
    {/each}
 </span>
 
@@ -32,6 +35,8 @@
          border-radius: 1px;
          background: var(--color-border-strong);
          transition: background-color var(--duration-normal) var(--easing-standard);
+
+         @include pop(calc(var(--duration-stagger) * var(--segment-index, 0)));
 
          &--on {
             background: var(--area-solid);

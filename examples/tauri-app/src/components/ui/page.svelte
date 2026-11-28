@@ -32,7 +32,10 @@
       max-width: var(--size-content-max);
       margin-inline: auto;
 
+      // Read by the entrance of everything in the content, so it follows the header.
       &-content {
+         --enter-delay: var(--duration-stagger);
+
          display: grid;
          align-items: start;
          gap: var(--space-5);

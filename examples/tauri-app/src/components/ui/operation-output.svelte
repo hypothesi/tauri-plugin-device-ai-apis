@@ -35,6 +35,7 @@
       align-items: center;
       gap: var(--space-2);
       color: var(--area-strong);
+      animation: fade-in var(--duration-normal) var(--easing-standard) backwards;
 
       code {
          font-size: var(--font-size-sm);

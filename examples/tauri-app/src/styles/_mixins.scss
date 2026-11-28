@@ -31,3 +31,38 @@
    white-space: nowrap;
    clip-path: inset(50%);
 }
+
+// Motion. The keyframes are in global.scss. Entrances fill backwards only, so an element
+// keeps no transform once it has arrived. Every hidden tab is `display: none`, so these
+// run again each time a tab is shown, which is what makes a page arrive as one piece.
+
+// `$step` delays the entrance by that many stagger steps.
+@mixin enter($step: 0) {
+   animation: enter var(--duration-enter) var(--easing-standard) backwards;
+   animation-delay: calc(var(--enter-delay, 0ms) + var(--duration-stagger) * #{$step});
+}
+
+// The same entrance, one step later for each sibling up to `$count`.
+@mixin enter-staggered($count: 6) {
+   @include enter;
+
+   @for $index from 2 through $count {
+      &:nth-child(#{$index}) {
+         animation-delay: calc(var(--enter-delay, 0ms) + var(--duration-stagger) * #{$index - 1});
+      }
+   }
+
+   &:nth-child(n + #{$count + 1}) {
+      animation-delay: calc(var(--enter-delay, 0ms) + var(--duration-stagger) * #{$count});
+   }
+}
+
+@mixin pop($delay: 0ms) {
+   animation: pop var(--duration-enter) var(--easing-overshoot) $delay backwards;
+}
+
+@mixin press {
+   &:active {
+      transform: scale(var(--scale-press));
+   }
+}

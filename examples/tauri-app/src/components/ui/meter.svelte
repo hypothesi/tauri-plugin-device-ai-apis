@@ -38,6 +38,8 @@
          height: 100%;
          background: var(--area-solid);
          transform-origin: left;
+         transition: transform var(--duration-normal) var(--easing-standard);
+         animation: grow-inline calc(var(--duration-enter) * 2) var(--easing-standard) var(--enter-delay, 0ms) backwards;
       }
 
       &-value {

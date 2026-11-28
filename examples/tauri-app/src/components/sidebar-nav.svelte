@@ -2,13 +2,15 @@
    import { activityLog } from '../lib/activity-log.svelte.js';
    import { device } from '../lib/capabilities.svelte.js';
    import { navItems } from '../lib/demo-config.js';
+   import { createSlidingIndicator } from '../lib/motion.js';
    import { status } from '../lib/status.svelte.js';
 
    /** @type {{ activeTab: string, onNavigate: (tabID: string) => void }} */
    let { activeTab, onNavigate } = $props();
 
    const currentTask = $derived(status.tasks[status.tasks.length - 1]),
-         extraTaskCount = $derived(Math.max(status.tasks.length - 1, 0));
+         extraTaskCount = $derived(Math.max(status.tasks.length - 1, 0)),
+         [ send, receive ] = createSlidingIndicator();
 
    /** @type {HTMLElement | undefined} */
    let nav = $state();
@@ -38,12 +40,17 @@
                   onNavigate(item.id);
                }}
             >
+               {#if activeTab === item.id}
+                  <span class='sidebar-navIndicator' in:receive={{ key: 'active' }} out:send={{ key: 'active' }}></span>
+               {/if}
                <item.icon aria-hidden='true' />
                <span class='sidebar-navLabel'>{item.label}</span>
                {#if item.id === 'activity' && activityLog.entries.length}
-                  <span class='sidebar-navCount'>
-                     {activityLog.entries.length}<span class='sr-only'> entries</span>
-                  </span>
+                  {#key activityLog.entries.length}
+                     <span class='sidebar-navCount'>
+                        {activityLog.entries.length}<span class='sr-only'> entries</span>
+                     </span>
+                  {/key}
                {/if}
             </button>
          {/each}
@@ -118,7 +125,11 @@
          gap: 0.125rem;
       }
 
+      // `isolation` lets the indicator sit behind the label without going behind the
+      // sidebar itself.
       &-navItem {
+         position: relative;
+         isolation: isolate;
          display: flex;
          flex: 1 1 9rem;
          align-items: center;
@@ -132,7 +143,13 @@
          font-weight: var(--font-weight-medium);
          text-align: start;
          cursor: pointer;
+         transition:
+            background-color var(--duration-fast) var(--easing-standard),
+            color var(--duration-fast) var(--easing-standard),
+            transform var(--duration-fast) var(--easing-standard);
          user-select: none;
+
+         @include press;
 
          :global(.icon) {
             color: var(--area-strong);
@@ -144,14 +161,21 @@
          }
 
          &--active {
-            background: var(--area-subtle);
             color: var(--color-text);
             font-weight: var(--font-weight-semibold);
 
             @include hover {
-               background: var(--area-subtle);
+               background: transparent;
             }
          }
+      }
+
+      &-navIndicator {
+         position: absolute;
+         z-index: -1;
+         inset: 0;
+         border-radius: inherit;
+         background: var(--area-subtle);
       }
 
       &-navLabel {
@@ -165,6 +189,8 @@
          color: var(--color-text-muted);
          font-size: var(--font-size-xs);
          font-variant-numeric: tabular-nums;
+
+         @include pop;
       }
 
       &-footer {

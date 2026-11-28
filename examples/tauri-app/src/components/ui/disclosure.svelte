@@ -28,6 +28,7 @@
          font-weight: var(--font-weight-medium);
          list-style: none;
          cursor: pointer;
+         transition: color var(--duration-fast) var(--easing-standard);
          user-select: none;
 
          &::-webkit-details-marker {
@@ -46,6 +47,10 @@
 
       &[open] &-summary :global(.disclosure-chevron) {
          transform: none;
+      }
+
+      &[open] &-body {
+         @include enter;
       }
 
       &-body {

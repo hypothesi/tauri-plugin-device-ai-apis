@@ -205,6 +205,8 @@
          padding: var(--space-2) var(--space-3);
          border-radius: var(--radius-lg);
 
+         @include enter;
+
          &--user {
             align-self: flex-end;
             background: var(--area-solid);

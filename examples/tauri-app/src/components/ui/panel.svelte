@@ -68,6 +68,8 @@
       background: var(--color-surface);
       box-shadow: var(--shadow-1);
 
+      @include enter-staggered;
+
       &-header {
          display: flex;
          flex-wrap: wrap;

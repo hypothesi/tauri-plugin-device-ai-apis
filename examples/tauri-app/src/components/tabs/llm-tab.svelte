@@ -161,6 +161,8 @@
          border: 1px solid var(--color-border);
          border-radius: var(--radius-lg);
          background: var(--color-surface);
+
+         @include enter;
       }
 
       &-summary {
@@ -175,6 +177,9 @@
          height: 0.5rem;
          border-radius: var(--radius-pill);
          background: var(--color-border-strong);
+         transition:
+            background-color var(--duration-normal) var(--easing-standard),
+            box-shadow var(--duration-normal) var(--easing-standard);
 
          &--ready {
             background: var(--color-success);

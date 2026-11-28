@@ -172,6 +172,8 @@
          border-radius: var(--radius-lg);
          background: var(--color-surface);
          box-shadow: var(--shadow-1);
+
+         @include enter-staggered;
       }
 
       &-groupTitle {
@@ -186,10 +188,13 @@
          font-size: var(--font-size-lg);
          font-weight: var(--font-weight-semibold);
          cursor: pointer;
+         transition: color var(--duration-fast) var(--easing-standard);
 
          :global(.icon) {
             color: var(--color-text-faint);
-            transition: transform var(--duration-fast) var(--easing-standard);
+            transition:
+               color var(--duration-fast) var(--easing-standard),
+               transform var(--duration-fast) var(--easing-standard);
          }
 
          @include hover {
@@ -256,6 +261,7 @@
          gap: var(--space-2);
          color: var(--color-text-muted);
          font-size: var(--font-size-sm);
+         transition: color var(--duration-normal) var(--easing-standard);
 
          [data-available='true'] > & {
             color: var(--color-success);
@@ -267,6 +273,7 @@
          height: 0.4375rem;
          border-radius: var(--radius-pill);
          background: var(--color-border-strong);
+         transition: background-color var(--duration-normal) var(--easing-standard);
 
          [data-available='true'] & {
             background: var(--color-success);

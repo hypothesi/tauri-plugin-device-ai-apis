@@ -54,9 +54,15 @@
 
    --duration-fast: 120ms;
    --duration-normal: 200ms;
+   --duration-enter: 280ms;
+   --duration-stagger: 45ms;
    --duration-spin: 800ms;
    --duration-signal: 1.1s;
    --easing-standard: cubic-bezier(0.2, 0, 0, 1);
+   --easing-overshoot: cubic-bezier(0.3, 1.5, 0.5, 1);
+
+   --distance-enter: 0.5rem;
+   --scale-press: 0.97;
 }
 
 // Touch screens need targets of about 44px (Apple HIG); every control derives its height
@@ -72,6 +78,9 @@
    :root {
       --duration-fast: 0ms;
       --duration-normal: 0ms;
+      --duration-enter: 0ms;
+      --duration-stagger: 0ms;
+      --scale-press: 1;
    }
 }
 

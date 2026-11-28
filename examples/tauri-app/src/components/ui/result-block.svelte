@@ -58,6 +58,7 @@
                icon={isCopied ? Check : Copy}
                ariaLabel={isCopied ? 'Copied' : 'Copy'}
                title={isCopied ? 'Copied' : 'Copy'}
+               data-copied={isCopied || undefined}
                onclick={copy}
             />
          {/if}
@@ -97,6 +98,8 @@
       border-end-end-radius: var(--radius-md);
       background: var(--color-inset);
 
+      @include enter;
+
       &-header {
          display: flex;
          flex-wrap: wrap;
@@ -129,6 +132,12 @@
          display: flex;
          gap: var(--space-1);
          margin-inline-start: auto;
+
+         :global([data-copied] .icon) {
+            color: var(--color-success);
+
+            @include pop;
+         }
       }
 
       &-body {
@@ -142,6 +151,7 @@
          max-height: 24rem;
          font-size: var(--font-size-sm);
          line-height: var(--line-height-prose);
+         animation: fade-in var(--duration-normal) var(--easing-standard) backwards;
       }
    }
 </style>

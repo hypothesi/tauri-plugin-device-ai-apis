@@ -30,6 +30,8 @@
       border-end-end-radius: var(--radius-md);
       background: var(--color-danger-subtle);
 
+      @include enter;
+
       &-title {
          display: flex;
          align-items: center;

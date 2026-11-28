@@ -403,6 +403,7 @@
          display: flex;
          flex-direction: column;
          gap: var(--space-2);
+         animation: fade-in var(--duration-enter) var(--easing-standard) backwards;
       }
 
       &-stage {
@@ -424,6 +425,7 @@
          border-radius: var(--radius-sm);
          box-shadow: 0 0 0 1px var(--color-overlay-halo);
          pointer-events: none;
+         animation: locate var(--duration-enter) var(--easing-standard) backwards;
       }
 
       &-caption {
@@ -509,6 +511,14 @@
          color: var(--area-strong);
          font-size: var(--font-size-lg);
          font-variant-numeric: tabular-nums;
+      }
+   }
+
+   // A region starts larger than the thing it marks and closes in on it.
+   @keyframes locate {
+      from {
+         opacity: 0;
+         transform: scale(1.15);
       }
    }
 </style>

@@ -81,8 +81,15 @@
       cursor: pointer;
       transition:
          background-color var(--duration-fast) var(--easing-standard),
-         border-color var(--duration-fast) var(--easing-standard);
+         border-color var(--duration-fast) var(--easing-standard),
+         color var(--duration-fast) var(--easing-standard),
+         opacity var(--duration-fast) var(--easing-standard),
+         transform var(--duration-fast) var(--easing-standard);
       user-select: none;
+
+      &:not(:disabled):not(.button--pending) {
+         @include press;
+      }
 
       &:disabled {
          opacity: 0.45;

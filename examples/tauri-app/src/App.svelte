@@ -93,6 +93,7 @@
          background: var(--color-surface);
          color: var(--color-text-muted);
          font-size: var(--font-size-sm);
+         animation: fade-in var(--duration-enter) var(--easing-standard) backwards;
       }
    }
 </style>
