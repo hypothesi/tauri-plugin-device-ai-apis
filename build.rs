@@ -29,16 +29,17 @@ const COMMANDS: &[&str] = &[
     "llm_rewrite",
 ];
 
-#[cfg(target_os = "macos")]
-#[path = "crates/device-ai/build-support/swift-runtime-search-paths.rs"]
-mod swift_runtime;
-
 fn main() {
     tauri_plugin::Builder::new(COMMANDS)
         .android_path("android")
         .ios_path("ios")
         .build();
 
-    #[cfg(target_os = "macos")]
-    swift_runtime::link_swift_runtime_search_paths();
+    // device-ai links Swift code on macOS. With a deployment target below macOS 12 the
+    // linker records the Swift concurrency runtime as `@rpath/libswift_Concurrency.dylib`,
+    // and a link argument from a dependency's build script does not reach this crate, so
+    // the plugin's own test binaries need the system Swift directory in their rpath.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+    }
 }

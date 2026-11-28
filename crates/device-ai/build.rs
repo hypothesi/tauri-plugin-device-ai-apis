@@ -11,13 +11,8 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
-#[path = "build-support/swift-runtime-search-paths.rs"]
-mod swift_runtime;
-
-#[cfg(target_os = "macos")]
 mod macos {
-    use super::swift_runtime;
-    use std::process::Command;
+    use std::{path::Path, process::Command};
 
     /// When set to `1`, a Swift bridge that fails to compile fails the build instead of
     /// producing a library without language model and translation support.
@@ -110,9 +105,43 @@ mod macos {
 
     /// Link the Swift runtime libraries needed for the compiled Swift object.
     fn link_swift_runtime() {
-        swift_runtime::link_swift_runtime_search_paths();
+        link_swift_search_paths();
         println!("cargo:rustc-link-lib=dylib=swiftCore");
         println!("cargo:rustc-link-lib=dylib=swiftFoundation");
         println!("cargo:rustc-link-lib=dylib=swift_Concurrency");
+    }
+
+    /// Tell the linker where the Swift runtime and compatibility libraries are.
+    fn link_swift_search_paths() {
+        if let Some(sdk_path) = xcrun(&["--show-sdk-path", "--sdk", "macosx"]) {
+            println!("cargo:rustc-link-search=native={sdk_path}/usr/lib/swift");
+        }
+
+        // The toolchain directory holds only the static `libswiftCompatibility*` archives,
+        // so it needs a search path and no rpath.
+        if let Some(swiftc_path) = xcrun(&["--toolchain", "default", "--find", "swiftc"]) {
+            let toolchain_swift_lib = Path::new(&swiftc_path)
+                .parent()
+                .and_then(Path::parent)
+                .map(|toolchain_dir| toolchain_dir.join("lib/swift/macosx"));
+
+            if let Some(swift_lib) = toolchain_swift_lib.filter(|path| path.exists()) {
+                println!("cargo:rustc-link-search=native={}", swift_lib.display());
+            }
+        }
+
+        // Applies to this crate's own tests and examples. A binary that depends on this
+        // crate must add the same rpath itself, or set a deployment target of macOS 12 or
+        // newer, because Cargo does not pass link arguments on to dependents.
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+    }
+
+    fn xcrun(args: &[&str]) -> Option<String> {
+        let output = Command::new("xcrun").args(args).output().ok()?;
+
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 }
