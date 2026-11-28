@@ -493,6 +493,18 @@
           "markdownDescription": "Denies the speech_synthesize command without any pre-configured scope."
         },
         {
+          "description": "Enables the text_check_translation_availability command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-text-check-translation-availability",
+          "markdownDescription": "Enables the text_check_translation_availability command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the text_check_translation_availability command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-text-check-translation-availability",
+          "markdownDescription": "Denies the text_check_translation_availability command without any pre-configured scope."
+        },
+        {
           "description": "Enables the text_identify_language command without any pre-configured scope.",
           "type": "string",
           "const": "allow-text-identify-language",
@@ -565,12 +577,6 @@
           "markdownDescription": "Denies the vision_recognize_text command without any pre-configured scope."
         },
         {
-          "description": "Enables querying available AI capabilities on the current platform",
-          "type": "string",
-          "const": "allow-get-capabilities",
-          "markdownDescription": "Enables querying available AI capabilities on the current platform"
-        },
-        {
           "description": "Default permissions for the Device AI plugin. Includes capability detection and speech synthesis.\n#### This default permission set includes:\n\n- `allow-get-capabilities`\n- `allow-speech-synthesize`\n- `allow-speech-get-voices`",
           "type": "string",
           "const": "default",
@@ -581,66 +587,6 @@
           "type": "string",
           "const": "llm-all",
           "markdownDescription": "Full language model capabilities\n#### This permission set includes:\n\n- `allow-llm-check-availability`\n- `allow-llm-get-model-info`\n- `allow-llm-generate`\n- `allow-llm-generate-stream`\n- `allow-llm-create-session`\n- `allow-llm-session-send`\n- `allow-llm-session-send-stream`\n- `allow-llm-destroy-session`\n- `allow-llm-summarize`\n- `allow-llm-rewrite`"
-        },
-        {
-          "description": "Check if an on-device language model is available",
-          "type": "string",
-          "const": "allow-llm-check-availability",
-          "markdownDescription": "Check if an on-device language model is available"
-        },
-        {
-          "description": "Get language model information",
-          "type": "string",
-          "const": "allow-llm-get-model-info",
-          "markdownDescription": "Get language model information"
-        },
-        {
-          "description": "Generate text using the on-device language model",
-          "type": "string",
-          "const": "allow-llm-generate",
-          "markdownDescription": "Generate text using the on-device language model"
-        },
-        {
-          "description": "Stream text generation from the on-device language model",
-          "type": "string",
-          "const": "allow-llm-generate-stream",
-          "markdownDescription": "Stream text generation from the on-device language model"
-        },
-        {
-          "description": "Create a multi-turn language model session",
-          "type": "string",
-          "const": "allow-llm-create-session",
-          "markdownDescription": "Create a multi-turn language model session"
-        },
-        {
-          "description": "Send a message in a language model session",
-          "type": "string",
-          "const": "allow-llm-session-send",
-          "markdownDescription": "Send a message in a language model session"
-        },
-        {
-          "description": "Stream a response in a language model session",
-          "type": "string",
-          "const": "allow-llm-session-send-stream",
-          "markdownDescription": "Stream a response in a language model session"
-        },
-        {
-          "description": "Destroy a language model session",
-          "type": "string",
-          "const": "allow-llm-destroy-session",
-          "markdownDescription": "Destroy a language model session"
-        },
-        {
-          "description": "Summarize text using the on-device language model",
-          "type": "string",
-          "const": "allow-llm-summarize",
-          "markdownDescription": "Summarize text using the on-device language model"
-        },
-        {
-          "description": "Rewrite text using the on-device language model",
-          "type": "string",
-          "const": "allow-llm-rewrite",
-          "markdownDescription": "Rewrite text using the on-device language model"
         },
         {
           "description": "Full speech recognition capabilities (requires microphone permission)\n#### This permission set includes:\n\n- `allow-speech-recognize`\n- `allow-speech-recognize-start`\n- `allow-speech-recognize-stop`",
@@ -661,88 +607,16 @@
           "markdownDescription": "Full speech capabilities (recognition and synthesis)\n#### This permission set includes:\n\n- `speech-recognition`\n- `speech-synthesis`"
         },
         {
-          "description": "Enables one-shot speech recognition",
-          "type": "string",
-          "const": "allow-speech-recognize",
-          "markdownDescription": "Enables one-shot speech recognition"
-        },
-        {
-          "description": "Enables starting streaming speech recognition",
-          "type": "string",
-          "const": "allow-speech-recognize-start",
-          "markdownDescription": "Enables starting streaming speech recognition"
-        },
-        {
-          "description": "Enables stopping streaming speech recognition",
-          "type": "string",
-          "const": "allow-speech-recognize-stop",
-          "markdownDescription": "Enables stopping streaming speech recognition"
-        },
-        {
-          "description": "Enables text-to-speech synthesis",
-          "type": "string",
-          "const": "allow-speech-synthesize",
-          "markdownDescription": "Enables text-to-speech synthesis"
-        },
-        {
-          "description": "Enables getting available voices for speech synthesis",
-          "type": "string",
-          "const": "allow-speech-get-voices",
-          "markdownDescription": "Enables getting available voices for speech synthesis"
-        },
-        {
           "description": "Full text processing capabilities\n#### This permission set includes:\n\n- `allow-text-identify-language`\n- `allow-text-check-translation-availability`\n- `allow-text-translate`",
           "type": "string",
           "const": "text-all",
           "markdownDescription": "Full text processing capabilities\n#### This permission set includes:\n\n- `allow-text-identify-language`\n- `allow-text-check-translation-availability`\n- `allow-text-translate`"
         },
         {
-          "description": "Enables language identification of text",
-          "type": "string",
-          "const": "allow-text-identify-language",
-          "markdownDescription": "Enables language identification of text"
-        },
-        {
-          "description": "Enables checking on-device translation availability between languages",
-          "type": "string",
-          "const": "allow-text-check-translation-availability",
-          "markdownDescription": "Enables checking on-device translation availability between languages"
-        },
-        {
-          "description": "Enables text translation between languages",
-          "type": "string",
-          "const": "allow-text-translate",
-          "markdownDescription": "Enables text translation between languages"
-        },
-        {
           "description": "Full vision capabilities\n#### This permission set includes:\n\n- `allow-vision-recognize-text`\n- `allow-vision-detect-barcodes`\n- `allow-vision-detect-faces`\n- `allow-vision-classify-image`",
           "type": "string",
           "const": "vision-all",
           "markdownDescription": "Full vision capabilities\n#### This permission set includes:\n\n- `allow-vision-recognize-text`\n- `allow-vision-detect-barcodes`\n- `allow-vision-detect-faces`\n- `allow-vision-classify-image`"
-        },
-        {
-          "description": "Enables text recognition (OCR) in images",
-          "type": "string",
-          "const": "allow-vision-recognize-text",
-          "markdownDescription": "Enables text recognition (OCR) in images"
-        },
-        {
-          "description": "Enables barcode and QR code detection in images",
-          "type": "string",
-          "const": "allow-vision-detect-barcodes",
-          "markdownDescription": "Enables barcode and QR code detection in images"
-        },
-        {
-          "description": "Enables face detection in images",
-          "type": "string",
-          "const": "allow-vision-detect-faces",
-          "markdownDescription": "Enables face detection in images"
-        },
-        {
-          "description": "Enables image classification/labeling",
-          "type": "string",
-          "const": "allow-vision-classify-image",
-          "markdownDescription": "Enables image classification/labeling"
         }
       ]
     }

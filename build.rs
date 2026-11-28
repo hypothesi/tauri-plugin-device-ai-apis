@@ -14,6 +14,7 @@ const COMMANDS: &[&str] = &[
     "vision_classify_image",
     // Text
     "text_identify_language",
+    "text_check_translation_availability",
     "text_translate",
     // LLM
     "llm_check_availability",
