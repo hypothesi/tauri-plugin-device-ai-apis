@@ -290,14 +290,40 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
     // Only read or written on the main thread.
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
-    private var ttsInitialized = false
+    // The engine initializes asynchronously, and apps call it right after launch, so calls
+    // that arrive first wait for the status. Both are guarded by `ttsWaiters`.
+    private var ttsStatus: Int? = null
+    private val ttsWaiters = mutableListOf<() -> Unit>()
 
     override fun load(webView: android.webkit.WebView) {
         super.load(webView)
 
         textToSpeech = TextToSpeech(activity) { status ->
-            ttsInitialized = status == TextToSpeech.SUCCESS
+            val waiters = synchronized(ttsWaiters) {
+                ttsStatus = status
+                ttsWaiters.toList().also { ttsWaiters.clear() }
+            }
+            waiters.forEach { it() }
         }
+    }
+
+    private fun withTextToSpeech(invoke: Invoke, action: (TextToSpeech) -> Unit) {
+        val run = {
+            val tts = textToSpeech
+            if (ttsStatus == TextToSpeech.SUCCESS && tts != null) {
+                action(tts)
+            } else {
+                invoke.rejectWith(ErrorCode.SPEECH_SYNTHESIS_FAILED, "Text-to-speech failed to initialize")
+            }
+        }
+
+        synchronized(ttsWaiters) {
+            if (ttsStatus == null) {
+                ttsWaiters.add(run)
+                return
+            }
+        }
+        run()
     }
 
     // MARK: - Capabilities
@@ -537,13 +563,10 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun speechSynthesize(invoke: Invoke) {
         val args = invoke.parseArgs(SpeechSynthesizeArgs::class.java)
-        val tts = textToSpeech
+        withTextToSpeech(invoke) { tts -> speak(invoke, tts, args) }
+    }
 
-        if (!ttsInitialized || tts == null) {
-            invoke.rejectWith(ErrorCode.SPEECH_SYNTHESIS_FAILED, "Text-to-speech is not initialized")
-            return
-        }
-
+    private fun speak(invoke: Invoke, tts: TextToSpeech, args: SpeechSynthesizeArgs) {
         val options = args.options
         // The engine is shared, so every option is set on each call. Otherwise a call
         // without options would keep the previous call's settings.
@@ -570,13 +593,10 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun speechGetVoices(invoke: Invoke) {
-        val tts = textToSpeech
+        withTextToSpeech(invoke) { tts -> resolveVoices(invoke, tts) }
+    }
 
-        if (!ttsInitialized || tts == null) {
-            invoke.rejectWith(ErrorCode.SPEECH_SYNTHESIS_FAILED, "Text-to-speech is not initialized")
-            return
-        }
-
+    private fun resolveVoices(invoke: Invoke, tts: TextToSpeech) {
         val defaultVoice = tts.defaultVoice
         val voices = tts.voices.orEmpty().map { voice ->
             mapOf(
@@ -734,8 +754,10 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
         val detectLandmarks = args.options?.detectLandmarks ?: false
         val classifyAttributes = args.options?.classifyAttributes ?: false
 
+        // On an Android 16 emulator, accurate mode missed the face in the demo's Mona Lisa
+        // sample at 5 of 6 image sizes. Fast mode found it at every size.
         val optionsBuilder = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
 
         if (detectLandmarks) {
             optionsBuilder.setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
