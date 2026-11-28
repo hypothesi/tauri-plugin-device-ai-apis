@@ -1,7 +1,7 @@
 {
   "name": "@hypothesi/tauri-plugin-device-ai-apis",
   "version": "0.3.0",
-  "description": "Tauri plugin for on-device AI APIs: speech recognition, text-to-speech, OCR, barcode detection, face detection, image classification, and language identification.",
+  "description": "Tauri plugin for on-device AI APIs: speech recognition, text-to-speech, LLM prompting, translation, OCR, barcode detection, face detection, image classification, and language identification.",
   "author": "Hypothesi",
   "license": "MIT",
   "repository": {
@@ -42,15 +42,20 @@
     "require": "./dist-js/index.cjs"
   },
   "scripts": {
-    "build": "rollup -c",
+    "build": "npm run clean && rollup -c",
+    "clean": "node -e \"require(\\\"node:fs\\\").rmSync(\\\"dist-js\\\", { recursive: true, force: true })\"",
     "dev": "cd examples/tauri-app && npm run tauri dev",
     "predev": "npm run build",
     "prepare": "husky",
     "prepublishOnly": "npm run build",
-    "pretest": "npm run build",
     "release:validate": "node ./scripts/validate-release.mjs",
-    "standards:fix": "cargo fmt && oxlint --fix . && oxfmt .",
-    "standards": "cargo fmt --all -- --check && cargo clippy -- -D warnings && oxlint ."
+    "lint": "oxlint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "rust:lint": "cargo lint-clippy && cargo lint-fmt",
+    "rust:lint:fix": "cargo fix-clippy && cargo fix-fmt",
+    "standards:fix": "npm run rust:lint:fix && oxlint --fix . && oxfmt .",
+    "standards": "npm run rust:lint && npm run lint && npm run typecheck"
   },
   "devDependencies": {
     "@rollup/plugin-typescript": "12.3.1",
@@ -60,14 +65,10 @@
     "oxlint": "1.95.0",
     "rollup": "4.68.9",
     "tslib": "2.9.1",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   },
   "peerDependencies": {
     "@tauri-apps/api": "^2.11.1"
-  },
-  "peerDependenciesMeta": {
-    "@tauri-apps/api": {
-      "optional": true
-    }
   }
 }

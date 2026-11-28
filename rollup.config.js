@@ -19,6 +19,7 @@ export default {
   ],
   plugins: [
     typescript({
+      noEmitOnError: true,
       declaration: true,
       declarationDir: dirname(pkg.exports.import),
     }),

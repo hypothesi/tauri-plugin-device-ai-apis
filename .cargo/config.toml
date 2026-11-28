@@ -1,5 +1,8 @@
 [alias]
-lint = "clippy -- -D warnings"
+lint-clippy = "clippy --workspace --all-targets --all-features -- -D warnings"
+fix-clippy = "clippy --fix --allow-dirty --allow-staged --workspace --all-targets --all-features"
+lint-fmt = "fmt --all -- --check"
+fix-fmt = "fmt --all"
 
 [resolver]
 incompatible-rust-versions = "fallback"

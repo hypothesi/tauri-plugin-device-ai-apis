@@ -8,6 +8,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,17 +20,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: rustfmt
-      - run: cargo fmt --all -- --check
+      - run: cargo lint-fmt
 
   clippy:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: clippy
@@ -43,14 +46,14 @@ jobs:
             librsvg2-dev \
             libssl-dev
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo lint-clippy
 
   test:
     needs: [fmt, clippy]
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.89.0
       - name: Install Linux system dependencies
         run: |
@@ -64,17 +67,22 @@ jobs:
             librsvg2-dev \
             libssl-dev
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --all-targets --all-features
+      - run: cargo test --locked --workspace --all-targets --all-features
 
-      - name: install node
-        uses: actions/setup-node@v4
+  js:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-
-      - name: build js api
-        run: |
-          npm ci
-          npm run build
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
 
       - name: build example app
         run: |

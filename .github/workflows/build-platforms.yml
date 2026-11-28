@@ -2,10 +2,12 @@ name: Build Platforms
 
 # Cross-platform compile gates beyond the Linux-only Test workflow:
 #
-# - rust-desktop: compiles the workspace on each desktop OS. The macOS runner
-#   is the ONLY CI place where `crates/device-ai/src/macos.rs` (cfg macos,
-#   objc2/Speech framework) compiles cheaply; the Windows runner covers
-#   windows.rs.
+# - rust-desktop: type-checks the workspace on Linux and Windows. The Windows
+#   runner covers windows.rs.
+# - rust-macos: lints and tests the workspace on macOS. It is the only CI job
+#   that compiles `crates/device-ai/src/macos.rs` and runs the macOS-only tests.
+#   DEVICE_AI_REQUIRE_SWIFT_BRIDGE makes a Swift bridge compile error fail the
+#   build instead of only printing a cargo warning.
 # - rust-mobile-check: type-checks the workspace for Android/iOS targets.
 #   `cargo check` does not link, so no NDK is required.
 # - android-example: builds the example app's Android APK via the Tauri CLI,
@@ -19,9 +21,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Called by release.yml, so publishing depends on these jobs passing.
+  workflow_call:
 
+permissions:
+  contents: read
+
+# Not ${{ github.workflow }}: inside a called workflow that is the caller's name, and
+# the same group in caller and callee would block the callee.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: build-platforms-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -31,9 +40,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
@@ -49,7 +58,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
       - name: cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
+
+  rust-macos:
+    name: Rust macos
+    runs-on: macos-26
+    env:
+      DEVICE_AI_REQUIRE_SWIFT_BRIDGE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy
+        run: cargo lint-clippy
+      - name: cargo test
+        run: cargo test --locked --workspace --all-targets --all-features
 
   rust-mobile-check:
     name: Rust check ${{ matrix.target }}
@@ -63,7 +88,7 @@ jobs:
         # instead.
         target: [aarch64-linux-android]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.89.0
         with:
           targets: ${{ matrix.target }}
@@ -74,7 +99,7 @@ jobs:
       # needed — this is a type-check gate only. The mobile cfg branch of the
       # plugin (src/mobile.rs) compiles here.
       - name: cargo check (no link)
-        run: cargo check --workspace --all-targets --target ${{ matrix.target }}
+        run: cargo check --locked --workspace --all-targets --target ${{ matrix.target }}
 
   android-example:
     name: Android example (Kotlin plugin)
@@ -84,7 +109,7 @@ jobs:
       # packages input and the NDK env derivation below (single source of truth).
       NDK_VERSION: '26.1.10909125'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
@@ -102,16 +127,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-example
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v4
         with:
-          packages: 'tools platform-tools ndk;${{ env.NDK_VERSION }}'
+          packages: 'platform-tools ndk;${{ env.NDK_VERSION }}'
       - name: Configure NDK environment
         # setup-android@v4 exports ANDROID_SDK_ROOT but NOT NDK_HOME /
         # ANDROID_NDK_ROOT; the NDK installs under
@@ -146,8 +171,8 @@ jobs:
     name: iOS example (Swift plugin)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: dtolnay/rust-toolchain@1.89.0
