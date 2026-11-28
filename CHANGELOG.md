@@ -81,12 +81,18 @@
   * ML Kit uses the first releases with 16 KB-aligned native libraries.
   * Coordinates are normalized on the upright image. LLM calls report unavailable instead of
      failing.
+  * Voices and synthesis wait for the text-to-speech engine to start instead of failing when
+     called at launch, and face detection finds faces it missed in ML Kit's accurate mode.
 * iOS:
   * Bounding boxes and landmarks use a top-left origin on the upright image.
   * Speech sessions end on silence or an error, restore the audio session, and check the
      microphone permission.
   * File and base64 transcription work.
   * The package compiles at its declared iOS 15 minimum.
+  * Face roll and yaw are real values when landmarks are requested, and an unknown voice is
+     rejected.
+  * Speech recognition and translation capabilities match what the device can do.
+  * Vision requests and barcode detection work in the Simulator.
 * macOS:
   * Speech recognition does not depend on the main run loop, so it works from a command-line
      program.
@@ -113,6 +119,11 @@
   * Types and docs match what the backends accept.
 * The published plugin crate could not build on a macOS host, because its build script read a
   file that the package leaves out.
+* Errors from the iOS and Android plugins keep the native message, which can say more than
+  the typed error (for example, which Gradle dependency enables an OCR script). In Rust such
+  an error is the new `Error::Reported` variant, which wraps the typed error.
+* Demo: the bundled QR sample has the quiet zone that decoders require, and the app fits
+  phone screens.
 
 ### Removed
 
