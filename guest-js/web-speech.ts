@@ -3,14 +3,14 @@
  * @module web-speech
  */
 
+import { createDeviceAiError, type DeviceAiError } from "./errors";
 import type {
+  RecognitionAlternative,
   RecognitionOptions,
   RecognitionResult,
   SpeechTranscriptListener,
   SynthesisOptions,
   Voice,
-  VoiceGender,
-  VoiceQuality,
 } from "./types";
 
 // Type definitions for Web Speech API
@@ -59,9 +59,82 @@ interface SpeechRecognitionConstructor {
   new (): SpeechRecognition;
 }
 
-// Track active sessions
-const activeSessions = new Map<string, SpeechRecognition>();
+interface WebSession {
+  recognition: SpeechRecognition;
+  latest: RecognitionResult | undefined;
+  failure: DeviceAiError | undefined;
+  ended: boolean;
+  onEnded: (() => void) | undefined;
+}
+
+const activeSessions = new Map<string, WebSession>();
 let sessionCounter = 0;
+
+const VOICES_TIMEOUT_MS = 2000;
+
+function recognitionUnavailable(): DeviceAiError {
+  return createDeviceAiError("FEATURE_NOT_AVAILABLE", "Web Speech API not available", {
+    feature: "speechRecognition",
+  });
+}
+
+function synthesisUnavailable(): DeviceAiError {
+  return createDeviceAiError("FEATURE_NOT_AVAILABLE", "Web Speech Synthesis API not available", {
+    feature: "speechSynthesis",
+  });
+}
+
+function toRecognitionError(code: string): DeviceAiError {
+  switch (code) {
+    case "not-allowed":
+    case "service-not-allowed":
+      return createDeviceAiError("PERMISSION_DENIED", `Speech recognition error: ${code}`, {
+        permission: "microphone",
+        reason: code,
+      });
+    case "no-speech":
+      return createDeviceAiError("NO_SPEECH_DETECTED", "No speech detected");
+    case "language-not-supported":
+      return createDeviceAiError("LANGUAGE_NOT_SUPPORTED", `Speech recognition error: ${code}`, {
+        reason: code,
+      });
+    default:
+      return createDeviceAiError("SPEECH_RECOGNITION_FAILED", `Speech recognition error: ${code}`, {
+        reason: code,
+      });
+  }
+}
+
+function toAlternatives(result: SpeechRecognitionResult): RecognitionAlternative[] {
+  const alternatives: RecognitionAlternative[] = [];
+
+  for (let i = 0; i < result.length; i++) {
+    alternatives.push({ text: result[i].transcript, confidence: result[i].confidence });
+  }
+  return alternatives;
+}
+
+/**
+ * Combine every result received so far, because a continuous session reports one result
+ * per utterance and the text recognised earlier must not be lost.
+ */
+function toRecognitionResult(results: SpeechRecognitionResultList): RecognitionResult | undefined {
+  const last = results[results.length - 1];
+  const transcripts: string[] = [];
+
+  if (!last) {
+    return undefined;
+  }
+  for (let i = 0; i < results.length; i++) {
+    transcripts.push(results[i][0]?.transcript ?? "");
+  }
+  return {
+    text: transcripts.join(" ").trim(),
+    confidence: last[0]?.confidence,
+    isFinal: last.isFinal,
+    alternatives: toAlternatives(last),
+  };
+}
 
 /**
  * Get the SpeechRecognition constructor (handles webkit prefix).
@@ -81,55 +154,57 @@ function getSpeechRecognition(): SpeechRecognitionConstructor | null {
 export async function webRecognize(options?: RecognitionOptions): Promise<RecognitionResult> {
   const SR = getSpeechRecognition();
   if (!SR) {
-    throw new Error("Web Speech API not available");
+    throw recognitionUnavailable();
   }
 
   return new Promise((resolve, reject) => {
     const recognition = new SR();
+    let settled = false;
+
     recognition.continuous = false;
     recognition.interimResults = false;
     recognition.lang = options?.language ?? "en-US";
     recognition.maxAlternatives = 5;
 
     recognition.onresult = (event: SpeechRecognitionEvent) => {
-      const result = event.results[event.results.length - 1];
-      if (result && result.isFinal) {
-        const alternatives = [];
-        for (let i = 0; i < result.length; i++) {
-          const alt = result[i];
-          alternatives.push({
-            text: alt.transcript,
-            confidence: alt.confidence,
-          });
-        }
-
-        resolve({
-          text: result[0]?.transcript ?? "",
-          confidence: result[0]?.confidence ?? 0,
-          isFinal: true,
-          alternatives,
-        });
+      const result = toRecognitionResult(event.results);
+      if (result?.isFinal) {
+        settled = true;
+        resolve(result);
       }
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
-      reject(new Error(`Speech recognition error: ${event.error}`));
+      settled = true;
+      reject(toRecognitionError(event.error));
     };
 
     recognition.onend = () => {
-      // If we got here without a result, resolve with empty
+      if (!settled) {
+        settled = true;
+        reject(toRecognitionError("no-speech"));
+      }
     };
 
     try {
       recognition.start();
     } catch (e) {
-      reject(e);
+      settled = true;
+      reject(
+        createDeviceAiError(
+          "SPEECH_RECOGNITION_FAILED",
+          e instanceof Error ? e.message : String(e),
+        ),
+      );
     }
   });
 }
 
 /**
  * Start streaming speech recognition using Web Speech API.
+ *
+ * Errors that happen after the session starts, such as a denied microphone permission,
+ * are reported when the session is stopped.
  */
 export function webStartRecognition(
   options?: RecognitionOptions,
@@ -137,51 +212,51 @@ export function webStartRecognition(
 ): string {
   const SR = getSpeechRecognition();
   if (!SR) {
-    throw new Error("Web Speech API not available");
+    throw recognitionUnavailable();
   }
 
   const sessionId = `web-speech-${++sessionCounter}`;
   const recognition = new SR();
+  const session: WebSession = {
+    recognition,
+    latest: undefined,
+    failure: undefined,
+    ended: false,
+    onEnded: undefined,
+  };
+
   recognition.continuous = options?.continuous ?? true;
   recognition.interimResults = options?.interimResults ?? true;
   recognition.lang = options?.language ?? "en-US";
   recognition.maxAlternatives = 5;
 
-  if (onTranscript) {
-    recognition.onresult = (event: SpeechRecognitionEvent) => {
-      const result = event.results[event.results.length - 1];
-      if (result) {
-        const text = result[0]?.transcript ?? "";
-        const confidence = result[0]?.confidence ?? 0;
-        const isFinal = result.isFinal;
-        const alternatives = [];
-        for (let i = 0; i < result.length; i++) {
-          const alt = result[i];
-          if (alt) {
-            alternatives.push({
-              text: alt.transcript,
-              confidence: alt.confidence,
-            });
-          }
-        }
-        onTranscript({
-          sessionId,
-          text,
-          confidence,
-          isFinal,
-          alternatives,
-        });
-      }
-    };
-  }
+  recognition.onresult = (event: SpeechRecognitionEvent) => {
+    const result = toRecognitionResult(event.results);
+    if (result) {
+      session.latest = result;
+      onTranscript?.({ sessionId, ...result });
+    }
+  };
 
-  activeSessions.set(sessionId, recognition);
+  recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+    session.failure = toRecognitionError(event.error);
+  };
+
+  recognition.onend = () => {
+    session.ended = true;
+    session.onEnded?.();
+  };
+
+  activeSessions.set(sessionId, session);
 
   try {
     recognition.start();
   } catch (e) {
     activeSessions.delete(sessionId);
-    throw e;
+    throw createDeviceAiError(
+      "SPEECH_RECOGNITION_FAILED",
+      e instanceof Error ? e.message : String(e),
+    );
   }
 
   return sessionId;
@@ -191,56 +266,39 @@ export function webStartRecognition(
  * Stop a streaming speech recognition session.
  */
 export async function webStopRecognition(sessionId: string): Promise<RecognitionResult> {
-  const recognition = activeSessions.get(sessionId);
-  if (!recognition) {
-    throw new Error(`Session not found: ${sessionId}`);
+  const session = activeSessions.get(sessionId);
+  if (!session) {
+    throw createDeviceAiError("INVALID_SESSION_ID", `Session not found: ${sessionId}`, {
+      sessionId,
+    });
   }
 
-  return new Promise((resolve, reject) => {
-    let lastResult: RecognitionResult = {
-      text: "",
-      confidence: 0,
-      isFinal: true,
-      alternatives: [],
-    };
+  activeSessions.delete(sessionId);
 
-    recognition.onresult = (event: SpeechRecognitionEvent) => {
-      const result = event.results[event.results.length - 1];
-      if (result) {
-        const alternatives = [];
-        for (let i = 0; i < result.length; i++) {
-          const alt = result[i];
-          alternatives.push({
-            text: alt.transcript,
-            confidence: alt.confidence,
-          });
-        }
-        lastResult = {
-          text: result[0]?.transcript ?? "",
-          confidence: result[0]?.confidence ?? 0,
-          isFinal: result.isFinal,
-          alternatives,
-        };
+  if (!session.ended) {
+    // A recogniser that already ended never fires onend again, so only wait for a live one.
+    await new Promise<void>((resolve, reject) => {
+      session.onEnded = resolve;
+      try {
+        session.recognition.stop();
+      } catch (e) {
+        reject(
+          createDeviceAiError(
+            "SPEECH_RECOGNITION_FAILED",
+            e instanceof Error ? e.message : String(e),
+          ),
+        );
       }
-    };
+    });
+  }
 
-    recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
-      activeSessions.delete(sessionId);
-      reject(new Error(`Speech recognition error: ${event.error}`));
-    };
-
-    recognition.onend = () => {
-      activeSessions.delete(sessionId);
-      resolve(lastResult);
-    };
-
-    try {
-      recognition.stop();
-    } catch (e) {
-      activeSessions.delete(sessionId);
-      reject(e);
-    }
-  });
+  if (session.latest) {
+    return { ...session.latest, isFinal: true };
+  }
+  if (session.failure) {
+    throw session.failure;
+  }
+  return { text: "", isFinal: true, alternatives: [] };
 }
 
 /**
@@ -248,7 +306,7 @@ export async function webStopRecognition(sessionId: string): Promise<Recognition
  */
 export async function webSynthesize(text: string, options?: SynthesisOptions): Promise<void> {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    throw new Error("Web Speech Synthesis API not available");
+    throw synthesisUnavailable();
   }
 
   return new Promise((resolve, reject) => {
@@ -263,91 +321,62 @@ export async function webSynthesize(text: string, options?: SynthesisOptions): P
       }
     }
     if (options?.rate !== undefined) {
-      // Web Speech API rate: 0.1-10, our API: 0.5-2.0
       utterance.rate = options.rate;
     }
     if (options?.pitch !== undefined) {
-      // Web Speech API pitch: 0-2, our API: 0.5-2.0
       utterance.pitch = options.pitch;
     }
     if (options?.volume !== undefined) {
-      // Web Speech API volume: 0-1
       utterance.volume = options.volume;
     }
 
     utterance.onend = () => resolve();
-    utterance.onerror = (event) => reject(new Error(`Speech synthesis error: ${event.error}`));
+    utterance.onerror = (event) =>
+      reject(
+        createDeviceAiError("SPEECH_SYNTHESIS_FAILED", `Speech synthesis error: ${event.error}`, {
+          reason: event.error,
+        }),
+      );
 
     window.speechSynthesis.speak(utterance);
   });
 }
 
-/**
- * Get available voices using Web Speech API.
- */
-export async function webGetVoices(): Promise<Voice[]> {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    throw new Error("Web Speech Synthesis API not available");
-  }
-
-  // Voices might not be loaded immediately
-  return new Promise((resolve) => {
-    const getVoicesSync = () => {
-      const voices = window.speechSynthesis.getVoices();
-      return voices.map(
-        (voice): Voice => ({
-          id: voice.voiceURI,
-          name: voice.name,
-          language: voice.lang,
-          isDefault: voice.default,
-          quality: voice.localService ? ("default" as VoiceQuality) : ("enhanced" as VoiceQuality),
-          gender: guessGender(voice.name),
-        }),
-      );
-    };
-
-    const voices = getVoicesSync();
-    if (voices.length > 0) {
-      resolve(voices);
-      return;
-    }
-
-    // Wait for voices to load
-    window.speechSynthesis.onvoiceschanged = () => {
-      resolve(getVoicesSync());
-    };
-
-    // Fallback timeout
-    setTimeout(() => resolve(getVoicesSync()), 100);
-  });
+function toVoices(): Voice[] {
+  return window.speechSynthesis.getVoices().map((voice): Voice => ({
+    id: voice.voiceURI,
+    name: voice.name,
+    language: voice.lang,
+    isDefault: voice.default,
+    quality: voice.localService ? "default" : "enhanced",
+  }));
 }
 
 /**
- * Try to guess gender from voice name.
+ * Get available voices using Web Speech API.
+ *
+ * The browser exposes no voice gender, so `gender` is never set.
  */
-function guessGender(name: string): VoiceGender {
-  const lowerName = name.toLowerCase();
-  if (
-    lowerName.includes("female") ||
-    lowerName.includes("woman") ||
-    lowerName.includes("samantha") ||
-    lowerName.includes("karen") ||
-    lowerName.includes("victoria") ||
-    lowerName.includes("kate") ||
-    lowerName.includes("moira") ||
-    lowerName.includes("fiona")
-  ) {
-    return "female";
+export async function webGetVoices(): Promise<Voice[]> {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    throw synthesisUnavailable();
   }
-  if (
-    lowerName.includes("male") ||
-    lowerName.includes("man") ||
-    lowerName.includes("daniel") ||
-    lowerName.includes("alex") ||
-    lowerName.includes("fred") ||
-    lowerName.includes("tom")
-  ) {
-    return "male";
+
+  const voices = toVoices();
+  if (voices.length > 0) {
+    return voices;
   }
-  return "neutral";
+
+  // Some browsers load voices asynchronously.
+  return new Promise((resolve) => {
+    const synth = window.speechSynthesis;
+    const finish = (): void => {
+      clearTimeout(timeout);
+      synth.removeEventListener("voiceschanged", finish);
+      resolve(toVoices());
+    };
+    const timeout = setTimeout(finish, VOICES_TIMEOUT_MS);
+
+    synth.addEventListener("voiceschanged", finish);
+  });
 }

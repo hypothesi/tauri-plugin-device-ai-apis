@@ -2,8 +2,9 @@
  * On-device language model API.
  *
  * Provides text generation, streaming, multi-turn sessions, summarization,
- * and text rewriting using platform-native on-device language models
- * (Apple FoundationModels on macOS/iOS, Phi Silica on Windows).
+ * and text rewriting using Apple FoundationModels on macOS and iOS. Every call on other
+ * platforms, including Windows, fails with an `LLM_NOT_AVAILABLE` error, and
+ * {@link checkAvailability} reports the model as unavailable.
  *
  * @module llm
  */
@@ -62,7 +63,7 @@ export async function getModelInfo(): Promise<LlmModelInfo> {
 /**
  * List available model targets supported by the device's LLM provider.
  *
- * @returns Array of available model targets (e.g., system on-device and Private Cloud Compute).
+ * @returns Array of available model targets (for example, the system model and the content-tagging model).
  */
 export async function listModelTargets(): Promise<LlmModelTargetInfo[]> {
   const info = await getModelInfo();
@@ -152,7 +153,7 @@ export async function generateStructured<T = unknown>(
  * Tokens are delivered incrementally via the callback as they are generated.
  *
  * @param options Generation options including prompt and parameters.
- * @param onEvent Callback invoked for each streaming event (delta, done, error).
+ * @param onEvent Callback invoked for each streaming event (delta, toolCall, done, error).
  * @throws If the model is unavailable or streaming fails.
  *
  * @example
@@ -271,8 +272,7 @@ export async function destroySession(sessionId: string): Promise<void> {
 /**
  * Summarize text using the on-device language model.
  *
- * Uses platform-native text intelligence APIs when available
- * (Windows TextSummarizer), or prompted generation on other platforms.
+ * Implemented as prompted generation with the on-device language model.
  *
  * @param options Summarization options including the text to summarize.
  * @returns The summary with model metadata.
@@ -296,8 +296,7 @@ export async function summarize(options: LlmSummarizeOptions): Promise<LlmSummar
 /**
  * Rewrite text with a specified tone using the on-device language model.
  *
- * Uses platform-native text intelligence APIs when available
- * (Windows TextRewriter), or prompted generation on other platforms.
+ * Implemented as prompted generation with the on-device language model.
  *
  * @param options Rewrite options including text and desired tone.
  * @returns The rewritten text with model metadata.

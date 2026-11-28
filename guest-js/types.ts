@@ -55,11 +55,32 @@ export interface Capabilities {
 export interface RecognitionOptions {
   /** BCP-47 language code (e.g., "en-US", "fr-FR"). */
   language?: string;
-  /** Whether to continue recognizing after the first result. */
+  /**
+   * Hint to keep recognizing after the first result. Honored by the browser fallback and
+   * as a hint on some native backends. A backend may ignore it.
+   */
   continuous?: boolean;
-  /** Whether to report interim (partial) results. */
+  /**
+   * Hint to report interim (partial) results. Honored by the browser fallback and as a
+   * hint on some native backends. A backend may ignore it.
+   */
   interimResults?: boolean;
+  /**
+   * Where to read audio from. Implemented on macOS only. Other platforms reject it with a
+   * `FEATURE_NOT_AVAILABLE` error.
+   */
+  audioSource?: AudioSource;
 }
+
+/**
+ * Source of audio for speech recognition: the microphone, base64-encoded audio file data,
+ * raw audio bytes, or the path of an audio file.
+ */
+export type AudioSource =
+  | "microphone"
+  | { base64: string }
+  | { bytes: number[] }
+  | { filePath: string };
 
 /**
  * An alternative transcription result.
@@ -67,8 +88,8 @@ export interface RecognitionOptions {
 export interface RecognitionAlternative {
   /** The alternative text. */
   text: string;
-  /** Confidence score from 0.0 to 1.0. */
-  confidence: number;
+  /** Confidence score from 0.0 to 1.0. Absent when the recognizer reports no score. */
+  confidence?: number;
 }
 
 /**
@@ -79,8 +100,8 @@ export interface SpeechTranscriptEvent {
   sessionId: string;
   /** The recognized text so far. */
   text: string;
-  /** Confidence score from 0.0 to 1.0. */
-  confidence: number;
+  /** Confidence score from 0.0 to 1.0. Absent when the recognizer reports no score. */
+  confidence?: number;
   /** Whether this is a final result or an interim partial transcript. */
   isFinal: boolean;
   /** Alternative transcriptions with their confidence scores. */
@@ -95,8 +116,8 @@ export type SpeechTranscriptListener = (event: SpeechTranscriptEvent) => void;
 export interface RecognitionResult {
   /** The recognized text. */
   text: string;
-  /** Confidence score from 0.0 to 1.0. */
-  confidence: number;
+  /** Confidence score from 0.0 to 1.0. Absent when the recognizer reports no score. */
+  confidence?: number;
   /** Whether this is a final result or interim. */
   isFinal: boolean;
   /** Alternative transcriptions with their confidence scores. */
@@ -157,7 +178,8 @@ export type ImageSource = { base64: string } | { bytes: number[] } | { filePath:
 
 /**
  * Bounding box for detected elements.
- * All values are normalized to 0.0-1.0 range.
+ * All values are normalized to 0.0-1.0, relative to the whole image, with the origin at
+ * the top-left corner.
  */
 export interface BoundingBox {
   /** X coordinate of the top-left corner (0.0 to 1.0). */
@@ -239,6 +261,9 @@ export interface TextRecognitionResult {
 
 /**
  * Supported barcode formats.
+ *
+ * `"unknown"` is reported when the platform detects a symbology that this API has no
+ * name for. Do not pass it in {@link BarcodeOptions.formats}.
  */
 export type BarcodeFormat =
   | "qr_code"
@@ -253,7 +278,8 @@ export type BarcodeFormat =
   | "upc_e"
   | "pdf417"
   | "aztec"
-  | "data_matrix";
+  | "data_matrix"
+  | "unknown";
 
 /**
  * Options for barcode detection.
@@ -288,7 +314,8 @@ export interface FaceOptions {
 }
 
 /**
- * A 2D point with normalized coordinates.
+ * A 2D point with normalized coordinates, relative to the whole image, with the origin at
+ * the top-left corner.
  */
 export interface Point {
   /** X coordinate (0.0 to 1.0). */
@@ -335,9 +362,9 @@ export interface Face {
   landmarks?: FaceLandmarks;
   /** Face attributes, if classification was requested. */
   attributes?: FaceAttributes;
-  /** Roll angle (rotation around the axis pointing out of the image). */
+  /** Roll angle in degrees (rotation around the axis pointing out of the image). */
   rollAngle?: number;
-  /** Yaw angle (rotation around the vertical axis). */
+  /** Yaw angle in degrees (rotation around the vertical axis). */
   yawAngle?: number;
 }
 
@@ -452,7 +479,10 @@ export interface LlmModelCapabilities {
   summarize: boolean;
   /** Whether text rewriting is supported. */
   rewrite: boolean;
-  /** Whether multimodal prompt inputs (images) are supported. */
+  /**
+   * Whether images can be given to the model as prompt input. No current OS supports this,
+   * so it is `false`. Images are only read by the built-in `ocr` and `barcode` tools.
+   */
   multimodal: boolean;
   /** Whether schema-constrained structured output is supported. */
   structuredOutput: boolean;
@@ -464,7 +494,7 @@ export interface LlmModelCapabilities {
  * Information about an available model target architecture or tier.
  */
 export interface LlmModelTargetInfo {
-  /** Target identifier (e.g. "system", "private-cloud-compute"). */
+  /** Target identifier (e.g. "system", "content-tagging"). */
   id: string;
   /** Human-readable model name. */
   name: string;
@@ -500,16 +530,31 @@ export interface LlmModelInfo {
 export type ToolCallingMode = "auto" | "required" | "none";
 
 /**
- * A tool available to the language model (e.g. system perception tools or custom functions).
+ * A built-in tool the language model can call.
+ *
+ * The built-in tools are `"ocr"`, `"barcode"`, `"identify_language"`, `"current_datetime"`,
+ * `"read_clipboard"` and `"device_info"`. `"ocr"` and `"barcode"` read the images passed in
+ * {@link LlmGenerateOptions.images}, so they are only offered to the model when images are
+ * given.
+ *
+ * `"custom"` is not supported: a `"custom"` tool, or any other unknown type, is rejected with
+ * an `INVALID_ARGUMENTS` error.
  */
 export interface LlmTool {
-  /** Tool type: "ocr", "barcode", or "custom". */
-  type: "ocr" | "barcode" | "custom" | string;
+  /** Built-in tool type. `"custom"` is accepted by the type but rejected at run time. */
+  type:
+    | "ocr"
+    | "barcode"
+    | "identify_language"
+    | "current_datetime"
+    | "read_clipboard"
+    | "device_info"
+    | "custom";
   /** Optional tool name. */
   name?: string;
-  /** Optional description of what the tool does. */
+  /** Optional description shown to the model in place of the default one. */
   description?: string;
-  /** Optional JSON schema for tool parameters. */
+  /** Not used by any built-in tool. */
   parameters?: Record<string, unknown>;
 }
 
@@ -536,11 +581,17 @@ export type LlmUseCase = "general" | "contentTagging";
 export interface LlmGenerateOptions {
   /** The prompt to generate from. */
   prompt: string;
-  /** Optional image inputs for multimodal prompts. */
+  /**
+   * Images for the built-in `ocr` and `barcode` tools. The model does not see them as
+   * prompt input.
+   */
   images?: ImageSource[];
   /** Optional JSON schema (object or string) constraining structured output. */
   responseSchema?: Record<string, unknown> | string;
-  /** Optional model target architecture (e.g. "system", "content-tagging", "private-cloud-compute"). */
+  /**
+   * Optional model target: "system" or "content-tagging". "private-cloud-compute" is not
+   * provided by any current OS and is rejected with an `INVALID_ARGUMENTS` error.
+   */
   modelTarget?: "system" | "content-tagging" | "private-cloud-compute" | string;
   /** Optional model use case specialization (e.g. "general", "contentTagging"). */
   useCase?: LlmUseCase;
@@ -610,7 +661,10 @@ export type LlmStreamEvent =
  * Options for creating a multi-turn session.
  */
 export interface LlmSessionOptions {
-  /** Optional model target architecture (e.g. "system", "content-tagging", "private-cloud-compute"). */
+  /**
+   * Optional model target: "system" or "content-tagging". "private-cloud-compute" is not
+   * provided by any current OS and is rejected with an `INVALID_ARGUMENTS` error.
+   */
   modelTarget?: "system" | "content-tagging" | "private-cloud-compute" | string;
   /** Optional model use case specialization (e.g. "general", "contentTagging"). */
   useCase?: LlmUseCase;

@@ -29,59 +29,26 @@ declare global {
 }
 
 /**
- * Map our format types to Web Barcode Detection API format names.
+ * Barcode formats the Web Barcode Detection API can report under the same names as ours.
  */
-const FORMAT_MAP: Record<BarcodeFormat, string> = {
-  qr_code: "qr_code",
-  aztec: "aztec",
-  codabar: "codabar",
-  code_39: "code_39",
-  code_93: "code_93",
-  code_128: "code_128",
-  data_matrix: "data_matrix",
-  ean_8: "ean_8",
-  ean_13: "ean_13",
-  itf: "itf",
-  pdf417: "pdf417",
-  upc_a: "upc_a",
-  upc_e: "upc_e",
-};
+const KNOWN_FORMATS: ReadonlySet<string> = new Set<BarcodeFormat>([
+  "qr_code",
+  "aztec",
+  "codabar",
+  "code_39",
+  "code_93",
+  "code_128",
+  "data_matrix",
+  "ean_8",
+  "ean_13",
+  "itf",
+  "pdf417",
+  "upc_a",
+  "upc_e",
+]);
 
-/**
- * Map Web Barcode Detection API format names back to our format types.
- */
-const REVERSE_FORMAT_MAP: Record<string, BarcodeFormat> = {
-  qr_code: "qr_code",
-  aztec: "aztec",
-  codabar: "codabar",
-  code_39: "code_39",
-  code_93: "code_93",
-  code_128: "code_128",
-  data_matrix: "data_matrix",
-  ean_8: "ean_8",
-  ean_13: "ean_13",
-  itf: "itf",
-  pdf417: "pdf417",
-  upc_a: "upc_a",
-  upc_e: "upc_e",
-};
-
-/**
- * Get supported barcode formats from the Web Barcode Detection API.
- */
-export async function webGetSupportedFormats(): Promise<BarcodeFormat[]> {
-  if (typeof window === "undefined" || !window.BarcodeDetector) {
-    return [];
-  }
-
-  try {
-    const formats = await window.BarcodeDetector.getSupportedFormats();
-    return formats
-      .map((f) => REVERSE_FORMAT_MAP[f])
-      .filter((f): f is BarcodeFormat => f !== undefined);
-  } catch {
-    return [];
-  }
+function isBarcodeFormat(format: string): format is BarcodeFormat {
+  return KNOWN_FORMATS.has(format);
 }
 
 /**
@@ -121,24 +88,25 @@ export async function webDetectBarcodes(
     throw new Error("Barcode Detection API not available");
   }
 
-  // Map our formats to Web API formats
-  const webFormats = options?.formats
-    ?.map((f) => FORMAT_MAP[f])
-    .filter((f): f is string => f !== undefined);
+  const webFormats = options?.formats?.filter((f) => f !== "unknown");
 
   const detector = new window.BarcodeDetector(
     webFormats && webFormats.length > 0 ? { formats: webFormats } : undefined,
   );
 
   const image = await loadImage(source);
-  const detected = await detector.detect(image);
-
-  // Get image dimensions for normalization
+  let detected: DetectedBarcode[];
   const imageWidth = image.width;
   const imageHeight = image.height;
 
+  try {
+    detected = await detector.detect(image);
+  } finally {
+    image.close();
+  }
+
   return detected.map((barcode): Barcode => {
-    const format = REVERSE_FORMAT_MAP[barcode.format] ?? "qr_code";
+    const format = isBarcodeFormat(barcode.format) ? barcode.format : "unknown";
     const bbox = barcode.boundingBox;
 
     // Normalize bounding box to 0.0-1.0 range

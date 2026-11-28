@@ -4,7 +4,19 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { createDeviceAiError } from "./errors";
+import { isTauri } from "./platform";
 import type { LanguageIdentification, Translation, TranslationAvailability } from "./types";
+
+function assertTauri(feature: string): void {
+  if (!isTauri()) {
+    throw createDeviceAiError(
+      "FEATURE_NOT_AVAILABLE",
+      `${feature} requires native platform APIs and is not available in the browser.`,
+      { feature },
+    );
+  }
+}
 
 /**
  * Identify the language of the given text.
@@ -21,6 +33,7 @@ import type { LanguageIdentification, Translation, TranslationAvailability } fro
  * ```
  */
 export async function identifyLanguage(text: string): Promise<LanguageIdentification> {
+  assertTauri("languageIdentification");
   return invoke<LanguageIdentification>("plugin:device-ai-apis|text_identify_language", { text });
 }
 
@@ -48,10 +61,14 @@ export async function checkTranslationAvailability(
   from: string,
   to: string,
 ): Promise<TranslationAvailability> {
-  return invoke<TranslationAvailability>("plugin:device-ai-apis|text_check_translation_availability", {
-    from,
-    to,
-  });
+  assertTauri("translation");
+  return invoke<TranslationAvailability>(
+    "plugin:device-ai-apis|text_check_translation_availability",
+    {
+      from,
+      to,
+    },
+  );
 }
 
 /**
@@ -71,6 +88,7 @@ export async function checkTranslationAvailability(
  * ```
  */
 export async function translate(text: string, from: string, to: string): Promise<Translation> {
+  assertTauri("translation");
   return invoke<Translation>("plugin:device-ai-apis|text_translate", {
     text,
     from,

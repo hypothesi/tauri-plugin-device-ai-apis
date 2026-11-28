@@ -24,7 +24,6 @@ export type DeviceAiErrorCode =
   | "MODEL_NOT_INSTALLED"
   | "PLATFORM_ERROR"
   | "IO_ERROR"
-  | "PLUGIN_INVOKE_ERROR"
   | "LLM_NOT_AVAILABLE"
   | "LLM_GENERATION_FAILED"
   | "LLM_SESSION_NOT_FOUND"
@@ -32,6 +31,11 @@ export type DeviceAiErrorCode =
   | "LLM_CONTEXT_EXCEEDED"
   | "LLM_TOOL_EXECUTION_FAILED"
   | "UNKNOWN";
+
+/*
+ * "UNKNOWN" is never sent by the native side. It is assigned by
+ * normalizeDeviceAiError() to errors that are not in the DeviceAiError shape.
+ */
 
 /**
  * Structured programmatic metadata attached to a DeviceAiError.
@@ -76,25 +80,50 @@ export interface DeviceAiError {
 }
 
 /**
+ * Build an error in the DeviceAiError shape, for failures raised by the browser fallbacks.
+ */
+export function createDeviceAiError(
+  code: DeviceAiErrorCode,
+  message: string,
+  details?: DeviceAiErrorDetails,
+): DeviceAiError {
+  return details ? { code, message, details } : { code, message };
+}
+
+/**
+ * Check whether an object has the shape of a DeviceAiError.
+ *
+ * Only objects qualify. A JSON-serialized error string is not a DeviceAiError until
+ * {@link normalizeDeviceAiError} parses it.
+ */
+export function isDeviceAiError(error: unknown): error is DeviceAiError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    "message" in error &&
+    typeof error.code === "string" &&
+    typeof error.message === "string"
+  );
+}
+
+/**
  * Normalize an error into a structured DeviceAiError.
  *
- * Handles native error objects, plain Error instances, and JSON-serialized
- * error strings returned by mobile plugin invokes.
+ * Handles error objects, plain Error instances, and JSON-serialized error strings
+ * returned by mobile plugin invokes. Anything else becomes an "UNKNOWN" error.
  */
 export function normalizeDeviceAiError(error: unknown): DeviceAiError {
   if (typeof error === "string") {
     try {
-      const parsed = JSON.parse(error);
-      if (typeof parsed === "object" && parsed !== null && "code" in parsed) {
-        return parsed as DeviceAiError;
+      const parsed: unknown = JSON.parse(error);
+      if (isDeviceAiError(parsed)) {
+        return parsed;
       }
     } catch {
-      // Non-JSON string error
+      // Not JSON, so it is a plain message.
     }
-    return {
-      code: "UNKNOWN",
-      message: error,
-    };
+    return { code: "UNKNOWN", message: error };
   }
 
   if (isDeviceAiError(error)) {
@@ -102,46 +131,10 @@ export function normalizeDeviceAiError(error: unknown): DeviceAiError {
   }
 
   if (error instanceof Error) {
-    return {
-      code: "UNKNOWN",
-      message: error.message,
-    };
+    return { code: "UNKNOWN", message: error.message };
   }
 
-  return {
-    code: "UNKNOWN",
-    message: String(error),
-  };
-}
-
-/**
- * Check if an error represents a DeviceAiError.
- */
-export function isDeviceAiError(error: unknown): error is DeviceAiError {
-  if (typeof error === "string") {
-    try {
-      const parsed = JSON.parse(error);
-      return (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        "code" in parsed &&
-        "message" in parsed &&
-        typeof (parsed as DeviceAiError).code === "string" &&
-        typeof (parsed as DeviceAiError).message === "string"
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    "message" in error &&
-    typeof (error as DeviceAiError).code === "string" &&
-    typeof (error as DeviceAiError).message === "string"
-  );
+  return { code: "UNKNOWN", message: String(error) };
 }
 
 /**

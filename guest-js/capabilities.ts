@@ -15,10 +15,13 @@ import {
 /**
  * Get the AI capabilities available on the current platform.
  *
- * When running in Tauri, returns native capabilities from the backend.
- * When running in a browser, returns Web API capabilities.
+ * When running in Tauri, returns the capabilities reported by the backend. On iOS and
+ * Android these come from a runtime check of the native APIs, so they can differ between
+ * devices and OS versions. When running in a browser, returns Web API capabilities.
  *
  * @returns The capabilities object describing available features.
+ * @throws A {@link DeviceAiError} if the native capability check fails. Use
+ * {@link isFeatureAvailable} to get `false` instead of an error.
  *
  * @example
  * ```typescript
@@ -82,10 +85,16 @@ function getWebCapabilities(): Capabilities {
 /**
  * Check if a specific feature is available.
  *
+ * Resolves to `false` if the capability check itself fails.
+ *
  * @param feature The feature to check.
  * @returns Whether the feature is available.
  */
 export async function isFeatureAvailable(feature: keyof Capabilities): Promise<boolean> {
-  const caps = await getCapabilities();
-  return caps[feature]?.available ?? false;
+  try {
+    const caps = await getCapabilities();
+    return caps[feature]?.available ?? false;
+  } catch {
+    return false;
+  }
 }

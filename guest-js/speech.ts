@@ -5,6 +5,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { createDeviceAiError } from "./errors";
+import { isTauri, hasWebSpeechRecognition, hasWebSpeechSynthesis } from "./platform";
 import type {
   RecognitionOptions,
   RecognitionResult,
@@ -13,26 +15,6 @@ import type {
   SynthesisOptions,
   Voice,
 } from "./types";
-
-const activeUnlisteners = new Map<string, UnlistenFn>();
-
-/**
- * Listen for real-time speech recognition transcript events across sessions.
- *
- * @param listener Callback invoked whenever transcript deltas or final results arrive.
- * @returns An unlisten function to stop receiving events.
- */
-export async function onSpeechTranscript(
-  listener: SpeechTranscriptListener,
-): Promise<UnlistenFn> {
-  if (isTauri()) {
-    return listen<SpeechTranscriptEvent>("plugin:device-ai-apis:speech-transcript", (event) => {
-      listener(event.payload);
-    });
-  }
-  return () => {};
-}
-import { isTauri, hasWebSpeechRecognition, hasWebSpeechSynthesis } from "./platform";
 import {
   webRecognize,
   webStartRecognition,
@@ -40,6 +22,76 @@ import {
   webSynthesize,
   webGetVoices,
 } from "./web-speech";
+
+const activeUnlisteners = new Map<string, UnlistenFn>();
+
+function recognitionUnavailable(): never {
+  throw createDeviceAiError(
+    "FEATURE_NOT_AVAILABLE",
+    "Speech recognition not available on this platform",
+    { feature: "speechRecognition" },
+  );
+}
+
+function synthesisUnavailable(): never {
+  throw createDeviceAiError(
+    "FEATURE_NOT_AVAILABLE",
+    "Speech synthesis not available on this platform",
+    { feature: "speechSynthesis" },
+  );
+}
+
+/**
+ * Listen for real-time speech recognition transcript events across sessions.
+ *
+ * The listener receives events for every session. Use `sessionId` to tell them apart,
+ * or pass a callback to {@link startRecognition} to receive only one session's events.
+ *
+ * @param listener Callback invoked whenever transcript deltas or final results arrive.
+ * @returns An unlisten function to stop receiving events.
+ */
+export async function onSpeechTranscript(listener: SpeechTranscriptListener): Promise<UnlistenFn> {
+  if (isTauri()) {
+    return listen<SpeechTranscriptEvent>("plugin:device-ai-apis:speech-transcript", (event) => {
+      listener(event.payload);
+    });
+  }
+  return () => {};
+}
+
+/**
+ * Listen to native transcript events for the one session that `start` creates.
+ *
+ * The session ID is unknown until `start` resolves, but events can arrive before that, so
+ * events are held until the ID is known and then replayed for the matching session only.
+ */
+async function startNativeSession(
+  start: () => Promise<string>,
+  onTranscript: SpeechTranscriptListener,
+): Promise<string> {
+  const early: SpeechTranscriptEvent[] = [];
+  let startedID: string | undefined;
+
+  const unlisten = await onSpeechTranscript((event) => {
+    if (startedID === undefined) {
+      early.push(event);
+    } else if (event.sessionId === startedID) {
+      onTranscript(event);
+    }
+  });
+
+  try {
+    const sessionId = await start();
+
+    startedID = sessionId;
+    activeUnlisteners.set(sessionId, unlisten);
+    early.filter((event) => event.sessionId === sessionId).forEach(onTranscript);
+    return sessionId;
+  } catch (error) {
+    unlisten();
+    throw error;
+  }
+}
 
 /**
  * Perform one-shot speech recognition.
@@ -70,7 +122,7 @@ export async function recognize(options?: RecognitionOptions): Promise<Recogniti
   if (hasWebSpeechRecognition()) {
     return webRecognize(options);
   }
-  throw new Error("Speech recognition not available on this platform");
+  return recognitionUnavailable();
 }
 
 /**
@@ -81,6 +133,7 @@ export async function recognize(options?: RecognitionOptions): Promise<Recogniti
  * when running in a browser.
  *
  * @param options Recognition options.
+ * @param onTranscript Called with the transcript events of this session only.
  * @returns The session ID.
  */
 export async function startRecognition(
@@ -88,22 +141,15 @@ export async function startRecognition(
   onTranscript?: SpeechTranscriptListener,
 ): Promise<string> {
   if (isTauri()) {
-    let unlisten: UnlistenFn | undefined;
-    if (onTranscript) {
-      unlisten = await onSpeechTranscript(onTranscript);
-    }
-    const sessionId = await invoke<string>("plugin:device-ai-apis|speech_recognize_start", {
-      options: options ?? {},
-    });
-    if (unlisten) {
-      activeUnlisteners.set(sessionId, unlisten);
-    }
-    return sessionId;
+    const start = (): Promise<string> =>
+      invoke<string>("plugin:device-ai-apis|speech_recognize_start", { options: options ?? {} });
+
+    return onTranscript ? startNativeSession(start, onTranscript) : start();
   }
   if (hasWebSpeechRecognition()) {
     return webStartRecognition(options, onTranscript);
   }
-  throw new Error("Speech recognition not available on this platform");
+  return recognitionUnavailable();
 }
 
 /**
@@ -114,20 +160,23 @@ export async function startRecognition(
  */
 export async function stopRecognition(sessionId: string): Promise<RecognitionResult> {
   const unlisten = activeUnlisteners.get(sessionId);
-  if (unlisten) {
-    unlisten();
-    activeUnlisteners.delete(sessionId);
-  }
+
+  activeUnlisteners.delete(sessionId);
   if (isTauri()) {
-    return invoke<RecognitionResult>("plugin:device-ai-apis|speech_recognize_stop", {
-      sessionId,
-    });
+    try {
+      return await invoke<RecognitionResult>("plugin:device-ai-apis|speech_recognize_stop", {
+        sessionId,
+      });
+    } finally {
+      // Kept until the stop call returns so the final transcript is not missed.
+      unlisten?.();
+    }
   }
   // Web sessions start with 'web-speech-' prefix
   if (sessionId.startsWith("web-speech-")) {
     return webStopRecognition(sessionId);
   }
-  throw new Error("Speech recognition not available on this platform");
+  return recognitionUnavailable();
 }
 
 /**
@@ -157,7 +206,7 @@ export async function synthesize(text: string, options?: SynthesisOptions): Prom
   if (hasWebSpeechSynthesis()) {
     return webSynthesize(text, options);
   }
-  throw new Error("Speech synthesis not available on this platform");
+  return synthesisUnavailable();
 }
 
 /**
@@ -183,5 +232,5 @@ export async function getVoices(): Promise<Voice[]> {
   if (hasWebSpeechSynthesis()) {
     return webGetVoices();
   }
-  throw new Error("Speech synthesis not available on this platform");
+  return synthesisUnavailable();
 }

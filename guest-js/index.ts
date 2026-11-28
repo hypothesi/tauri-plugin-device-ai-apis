@@ -39,6 +39,7 @@ export type {
   FeatureStatus,
   // Speech
   RecognitionOptions,
+  AudioSource,
   RecognitionResult,
   RecognitionAlternative,
   SpeechTranscriptEvent,
@@ -52,6 +53,7 @@ export type {
   BoundingBox,
   OcrOptions,
   RecognitionLevel,
+  OcrScript,
   TextRecognitionResult,
   TextBlock,
   TextLine,
@@ -78,6 +80,7 @@ export type {
   LlmModelTargetInfo,
   ToolCallingMode,
   LlmTool,
+  LlmUseCase,
   LlmToolCall,
   LlmGenerateOptions,
   LlmFinishReason,
