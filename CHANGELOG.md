@@ -29,8 +29,8 @@
   asks the device.
 * Cargo features are real compile-time switches (`speech`, `vision`, `text`, `translation`,
   `llm`), on both crates. `translation` is a separate feature and is no longer part of `text`.
-* The minimum supported Rust version is 1.89.0 (it was 1.77.2), and dependencies are pinned to
-  exact versions.
+* The minimum supported Rust version is 1.89.0 (it was 1.77.2), both crates use the Rust 2024
+  edition, and dependencies are pinned to exact versions.
 * `@tauri-apps/api` is a required peer dependency of the npm package (it was optional).
 * The generated permission descriptions replace the hand-written ones. Identifiers are unchanged.
 
