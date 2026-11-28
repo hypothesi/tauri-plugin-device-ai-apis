@@ -1,5 +1,5 @@
 {
-  "extends": "../../tsconfig.json",
-  "compilerOptions": { "rootDir": "../.." },
-  "include": ["../../guest-js/*.ts", "./*.ts"]
+   "extends": "../../tsconfig.json",
+   "compilerOptions": { "rootDir": "../.." },
+   "include": ["../../guest-js/*.ts", "./*.ts"]
 }

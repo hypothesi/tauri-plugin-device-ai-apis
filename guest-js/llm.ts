@@ -11,17 +11,17 @@
 
 import { invoke, Channel } from "@tauri-apps/api/core";
 import type {
-  LlmAvailability,
-  LlmModelInfo,
-  LlmModelTargetInfo,
-  LlmGenerateOptions,
-  LlmGenerateResult,
-  LlmStreamEvent,
-  LlmSessionOptions,
-  LlmSummarizeOptions,
-  LlmSummarizeResult,
-  LlmRewriteOptions,
-  LlmRewriteResult,
+   LlmAvailability,
+   LlmModelInfo,
+   LlmModelTargetInfo,
+   LlmGenerateOptions,
+   LlmGenerateResult,
+   LlmStreamEvent,
+   LlmSessionOptions,
+   LlmSummarizeOptions,
+   LlmSummarizeResult,
+   LlmRewriteOptions,
+   LlmRewriteResult,
 } from "./types";
 import { isTauri } from "./platform";
 
@@ -41,10 +41,10 @@ import { isTauri } from "./platform";
  * ```
  */
 export async function checkAvailability(): Promise<LlmAvailability> {
-  if (!isTauri()) {
-    return { available: false, reason: "Not running in Tauri" };
-  }
-  return invoke<LlmAvailability>("plugin:device-ai-apis|llm_check_availability");
+   if (!isTauri()) {
+      return { available: false, reason: "Not running in Tauri" };
+   }
+   return invoke<LlmAvailability>("plugin:device-ai-apis|llm_check_availability");
 }
 
 /**
@@ -54,10 +54,10 @@ export async function checkAvailability(): Promise<LlmAvailability> {
  * @throws If no language model is available.
  */
 export async function getModelInfo(): Promise<LlmModelInfo> {
-  if (!isTauri()) {
-    throw new Error("LLM model info requires Tauri runtime");
-  }
-  return invoke<LlmModelInfo>("plugin:device-ai-apis|llm_get_model_info");
+   if (!isTauri()) {
+      throw new Error("LLM model info requires Tauri runtime");
+   }
+   return invoke<LlmModelInfo>("plugin:device-ai-apis|llm_get_model_info");
 }
 
 /**
@@ -66,17 +66,17 @@ export async function getModelInfo(): Promise<LlmModelInfo> {
  * @returns Array of available model targets (for example, the system model and the content-tagging model).
  */
 export async function listModelTargets(): Promise<LlmModelTargetInfo[]> {
-  const info = await getModelInfo();
-  return (
-    info.availableTargets ?? [
-      {
-        id: info.id,
-        name: info.name,
-        contextWindow: info.contextWindow,
-        onDevice: info.onDevice,
-      },
-    ]
-  );
+   const info = await getModelInfo();
+   return (
+      info.availableTargets ?? [
+         {
+            id: info.id,
+            name: info.name,
+            contextWindow: info.contextWindow,
+            onDevice: info.onDevice,
+         },
+      ]
+   );
 }
 
 /**
@@ -97,10 +97,10 @@ export async function listModelTargets(): Promise<LlmModelTargetInfo[]> {
  * ```
  */
 export async function generate(options: LlmGenerateOptions): Promise<LlmGenerateResult> {
-  if (!isTauri()) {
-    throw new Error("LLM generation requires Tauri runtime");
-  }
-  return invoke<LlmGenerateResult>("plugin:device-ai-apis|llm_generate", { options });
+   if (!isTauri()) {
+      throw new Error("LLM generation requires Tauri runtime");
+   }
+   return invoke<LlmGenerateResult>("plugin:device-ai-apis|llm_generate", { options });
 }
 
 /**
@@ -135,16 +135,16 @@ export async function generate(options: LlmGenerateOptions): Promise<LlmGenerate
  * ```
  */
 export async function generateStructured<T = unknown>(
-  prompt: string,
-  schema: Record<string, unknown> | string,
-  options?: Omit<LlmGenerateOptions, "prompt" | "responseSchema">,
+   prompt: string,
+   schema: Record<string, unknown> | string,
+   options?: Omit<LlmGenerateOptions, "prompt" | "responseSchema">,
 ): Promise<T> {
-  const result = await generate({
-    ...options,
-    prompt,
-    responseSchema: schema,
-  });
-  return JSON.parse(result.content) as T;
+   const result = await generate({
+      ...options,
+      prompt,
+      responseSchema: schema,
+   });
+   return JSON.parse(result.content) as T;
 }
 
 /**
@@ -172,18 +172,18 @@ export async function generateStructured<T = unknown>(
  * ```
  */
 export async function generateStream(
-  options: LlmGenerateOptions,
-  onEvent: (event: LlmStreamEvent) => void,
+   options: LlmGenerateOptions,
+   onEvent: (event: LlmStreamEvent) => void,
 ): Promise<void> {
-  if (!isTauri()) {
-    throw new Error("LLM streaming requires Tauri runtime");
-  }
-  const channel = new Channel<LlmStreamEvent>();
-  channel.onmessage = onEvent;
-  return invoke<void>("plugin:device-ai-apis|llm_generate_stream", {
-    options,
-    onEvent: channel,
-  });
+   if (!isTauri()) {
+      throw new Error("LLM streaming requires Tauri runtime");
+   }
+   const channel = new Channel<LlmStreamEvent>();
+   channel.onmessage = onEvent;
+   return invoke<void>("plugin:device-ai-apis|llm_generate_stream", {
+      options,
+      onEvent: channel,
+   });
 }
 
 /**
@@ -205,12 +205,12 @@ export async function generateStream(
  * ```
  */
 export async function createSession(options?: LlmSessionOptions): Promise<string> {
-  if (!isTauri()) {
-    throw new Error("LLM sessions require Tauri runtime");
-  }
-  return invoke<string>("plugin:device-ai-apis|llm_create_session", {
-    options: options ?? {},
-  });
+   if (!isTauri()) {
+      throw new Error("LLM sessions require Tauri runtime");
+   }
+   return invoke<string>("plugin:device-ai-apis|llm_create_session", {
+      options: options ?? {},
+   });
 }
 
 /**
@@ -222,13 +222,13 @@ export async function createSession(options?: LlmSessionOptions): Promise<string
  * @throws If the session is not found or generation fails.
  */
 export async function sessionSend(sessionId: string, message: string): Promise<LlmGenerateResult> {
-  if (!isTauri()) {
-    throw new Error("LLM sessions require Tauri runtime");
-  }
-  return invoke<LlmGenerateResult>("plugin:device-ai-apis|llm_session_send", {
-    sessionId,
-    message,
-  });
+   if (!isTauri()) {
+      throw new Error("LLM sessions require Tauri runtime");
+   }
+   return invoke<LlmGenerateResult>("plugin:device-ai-apis|llm_session_send", {
+      sessionId,
+      message,
+   });
 }
 
 /**
@@ -240,20 +240,20 @@ export async function sessionSend(sessionId: string, message: string): Promise<L
  * @throws If the session is not found or streaming fails.
  */
 export async function sessionSendStream(
-  sessionId: string,
-  message: string,
-  onEvent: (event: LlmStreamEvent) => void,
+   sessionId: string,
+   message: string,
+   onEvent: (event: LlmStreamEvent) => void,
 ): Promise<void> {
-  if (!isTauri()) {
-    throw new Error("LLM sessions require Tauri runtime");
-  }
-  const channel = new Channel<LlmStreamEvent>();
-  channel.onmessage = onEvent;
-  return invoke<void>("plugin:device-ai-apis|llm_session_send_stream", {
-    sessionId,
-    message,
-    onEvent: channel,
-  });
+   if (!isTauri()) {
+      throw new Error("LLM sessions require Tauri runtime");
+   }
+   const channel = new Channel<LlmStreamEvent>();
+   channel.onmessage = onEvent;
+   return invoke<void>("plugin:device-ai-apis|llm_session_send_stream", {
+      sessionId,
+      message,
+      onEvent: channel,
+   });
 }
 
 /**
@@ -263,10 +263,10 @@ export async function sessionSendStream(
  * @throws If the session is not found.
  */
 export async function destroySession(sessionId: string): Promise<void> {
-  if (!isTauri()) {
-    throw new Error("LLM sessions require Tauri runtime");
-  }
-  return invoke<void>("plugin:device-ai-apis|llm_destroy_session", { sessionId });
+   if (!isTauri()) {
+      throw new Error("LLM sessions require Tauri runtime");
+   }
+   return invoke<void>("plugin:device-ai-apis|llm_destroy_session", { sessionId });
 }
 
 /**
@@ -287,10 +287,10 @@ export async function destroySession(sessionId: string): Promise<void> {
  * ```
  */
 export async function summarize(options: LlmSummarizeOptions): Promise<LlmSummarizeResult> {
-  if (!isTauri()) {
-    throw new Error("LLM summarization requires Tauri runtime");
-  }
-  return invoke<LlmSummarizeResult>("plugin:device-ai-apis|llm_summarize", { options });
+   if (!isTauri()) {
+      throw new Error("LLM summarization requires Tauri runtime");
+   }
+   return invoke<LlmSummarizeResult>("plugin:device-ai-apis|llm_summarize", { options });
 }
 
 /**
@@ -312,8 +312,8 @@ export async function summarize(options: LlmSummarizeOptions): Promise<LlmSummar
  * ```
  */
 export async function rewrite(options: LlmRewriteOptions): Promise<LlmRewriteResult> {
-  if (!isTauri()) {
-    throw new Error("LLM rewriting requires Tauri runtime");
-  }
-  return invoke<LlmRewriteResult>("plugin:device-ai-apis|llm_rewrite", { options });
+   if (!isTauri()) {
+      throw new Error("LLM rewriting requires Tauri runtime");
+   }
+   return invoke<LlmRewriteResult>("plugin:device-ai-apis|llm_rewrite", { options });
 }

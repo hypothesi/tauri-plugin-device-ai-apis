@@ -1,9 +1,9 @@
 let nextID = 0;
 
 export const status = $state({
-  /** @type {{ id: number, label: string }[]} */
-  tasks: [],
-  announcement: "",
+   /** @type {{ id: number, label: string }[]} */
+   tasks: [],
+   announcement: "",
 });
 
 /**
@@ -15,17 +15,17 @@ export const status = $state({
  * @returns {() => void}
  */
 export function beginTask(label) {
-  nextID += 1;
+   nextID += 1;
 
-  const id = nextID;
+   const id = nextID;
 
-  status.tasks = [...status.tasks, { id, label }];
+   status.tasks = [...status.tasks, { id, label }];
 
-  return () => {
-    status.tasks = status.tasks.filter((task) => {
-      return task.id !== id;
-    });
-  };
+   return () => {
+      status.tasks = status.tasks.filter((task) => {
+         return task.id !== id;
+      });
+   };
 }
 
 /**
@@ -34,5 +34,5 @@ export function beginTask(label) {
  * @param {string} message
  */
 export function announce(message) {
-  status.announcement = message;
+   status.announcement = message;
 }

@@ -19,34 +19,34 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 const DEFAULT_BRIDGE_URL = "ws://127.0.0.1:9223",
-  CONNECT_TIMEOUT_MS = 10_000,
-  COMMAND_TIMEOUT_MS = 60_000,
-  SUITE_TIMEOUT_MS = 300_000,
-  POLL_INTERVAL_MS = 1_000,
-  TAB_SETTLE_MS = 400;
+   CONNECT_TIMEOUT_MS = 10_000,
+   COMMAND_TIMEOUT_MS = 60_000,
+   SUITE_TIMEOUT_MS = 300_000,
+   POLL_INTERVAL_MS = 1_000,
+   TAB_SETTLE_MS = 400;
 
 const TABS = Object.freeze([
-  "capabilities",
-  "speech",
-  "vision",
-  "text",
-  "llm",
-  "tests",
-  "activity",
+   "capabilities",
+   "speech",
+   "vision",
+   "text",
+   "llm",
+   "tests",
+   "activity",
 ]);
 
 const { values: options } = parseArgs({
-  options: {
-    out: { type: "string" },
-    url: { type: "string" },
-  },
+   options: {
+      out: { type: "string" },
+      url: { type: "string" },
+   },
 });
 
 const outputDir =
-    options.out ??
-    process.env.QA_OUTPUT_DIR ??
-    fs.mkdtempSync(path.join(os.tmpdir(), "device-ai-qa-")),
-  bridgeURL = options.url ?? process.env.QA_BRIDGE_URL ?? DEFAULT_BRIDGE_URL;
+      options.out ??
+      process.env.QA_OUTPUT_DIR ??
+      fs.mkdtempSync(path.join(os.tmpdir(), "device-ai-qa-")),
+   bridgeURL = options.url ?? process.env.QA_BRIDGE_URL ?? DEFAULT_BRIDGE_URL;
 
 /** @type {string[]} */
 const failures = [];
@@ -57,9 +57,9 @@ let nextRequestID = 0;
  * @param {number} ms
  */
 function wait(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+   return new Promise((resolve) => {
+      setTimeout(resolve, ms);
+   });
 }
 
 /**
@@ -68,38 +68,40 @@ function wait(ms) {
  * @param {string} details
  */
 function check(name, passed, details) {
-  console.log(`${passed ? "PASS" : "FAIL"}  ${name}: ${details}`);
+   console.log(`${passed ? "PASS" : "FAIL"}  ${name}: ${details}`);
 
-  if (!passed) {
-    failures.push(name);
-  }
+   if (!passed) {
+      failures.push(name);
+   }
 }
 
 /**
  * @returns {Promise<WebSocket>}
  */
 function connect() {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(bridgeURL),
-      timer = setTimeout(() => {
-        socket.close();
-        reject(new Error(`Timed out after ${CONNECT_TIMEOUT_MS} ms connecting to ${bridgeURL}.`));
-      }, CONNECT_TIMEOUT_MS);
+   return new Promise((resolve, reject) => {
+      const socket = new WebSocket(bridgeURL),
+         timer = setTimeout(() => {
+            socket.close();
+            reject(
+               new Error(`Timed out after ${CONNECT_TIMEOUT_MS} ms connecting to ${bridgeURL}.`),
+            );
+         }, CONNECT_TIMEOUT_MS);
 
-    socket.addEventListener("open", () => {
-      clearTimeout(timer);
-      resolve(socket);
-    });
-    socket.addEventListener("error", () => {
-      clearTimeout(timer);
-      reject(
-        new Error(
-          `Could not connect to ${bridgeURL}. Start the demo with ` +
-            "`cd examples/tauri-app && npm run tauri:dev:automation` (debug build with the automation bridge).",
-        ),
-      );
-    });
-  });
+      socket.addEventListener("open", () => {
+         clearTimeout(timer);
+         resolve(socket);
+      });
+      socket.addEventListener("error", () => {
+         clearTimeout(timer);
+         reject(
+            new Error(
+               `Could not connect to ${bridgeURL}. Start the demo with ` +
+                  "`cd examples/tauri-app && npm run tauri:dev:automation` (debug build with the automation bridge).",
+            ),
+         );
+      });
+   });
 }
 
 /**
@@ -108,55 +110,55 @@ function connect() {
  * @param {Record<string, unknown>} args
  */
 function send(socket, command, args = {}) {
-  nextRequestID += 1;
+   nextRequestID += 1;
 
-  const id = `qa-${nextRequestID}`;
+   const id = `qa-${nextRequestID}`;
 
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(`${command} timed out after ${COMMAND_TIMEOUT_MS} ms.`));
-    }, COMMAND_TIMEOUT_MS);
+   return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+         cleanup();
+         reject(new Error(`${command} timed out after ${COMMAND_TIMEOUT_MS} ms.`));
+      }, COMMAND_TIMEOUT_MS);
 
-    function cleanup() {
-      clearTimeout(timer);
-      socket.removeEventListener("message", handleMessage);
-      socket.removeEventListener("close", handleClose);
-    }
-
-    /** @param {MessageEvent} event */
-    function handleMessage(event) {
-      let response;
-
-      try {
-        response = JSON.parse(String(event.data));
-      } catch {
-        return;
+      function cleanup() {
+         clearTimeout(timer);
+         socket.removeEventListener("message", handleMessage);
+         socket.removeEventListener("close", handleClose);
       }
 
-      if (response.id !== id) {
-        return;
+      /** @param {MessageEvent} event */
+      function handleMessage(event) {
+         let response;
+
+         try {
+            response = JSON.parse(String(event.data));
+         } catch {
+            return;
+         }
+
+         if (response.id !== id) {
+            return;
+         }
+
+         cleanup();
+
+         if (response.success) {
+            resolve(response.data);
+            return;
+         }
+
+         reject(new Error(`${command} failed: ${response.error ?? "unknown error"}`));
       }
 
-      cleanup();
-
-      if (response.success) {
-        resolve(response.data);
-        return;
+      function handleClose() {
+         cleanup();
+         reject(new Error(`The app closed the connection during ${command}.`));
       }
 
-      reject(new Error(`${command} failed: ${response.error ?? "unknown error"}`));
-    }
-
-    function handleClose() {
-      cleanup();
-      reject(new Error(`The app closed the connection during ${command}.`));
-    }
-
-    socket.addEventListener("message", handleMessage);
-    socket.addEventListener("close", handleClose);
-    socket.send(JSON.stringify({ id, command, args }));
-  });
+      socket.addEventListener("message", handleMessage);
+      socket.addEventListener("close", handleClose);
+      socket.send(JSON.stringify({ id, command, args }));
+   });
 }
 
 /**
@@ -164,7 +166,7 @@ function send(socket, command, args = {}) {
  * @param {string} script Body of an async function; its `return` value is sent back.
  */
 function evaluate(socket, script) {
-  return send(socket, "execute_js", { script });
+   return send(socket, "execute_js", { script });
 }
 
 /**
@@ -172,127 +174,131 @@ function evaluate(socket, script) {
  * @param {string} name
  */
 async function saveScreenshot(socket, name) {
-  const response = await send(socket, "capture_native_screenshot", { format: "png" }),
-    dataURL = typeof response === "string" ? response : response.dataUrl,
-    filePath = path.join(outputDir, name);
+   const response = await send(socket, "capture_native_screenshot", { format: "png" }),
+      dataURL = typeof response === "string" ? response : response.dataUrl,
+      filePath = path.join(outputDir, name);
 
-  fs.writeFileSync(filePath, Buffer.from(dataURL.slice(dataURL.indexOf(",") + 1), "base64"));
-  return filePath;
+   fs.writeFileSync(filePath, Buffer.from(dataURL.slice(dataURL.indexOf(",") + 1), "base64"));
+   return filePath;
 }
 
 /**
  * @param {WebSocket} socket
  */
 async function checkTabs(socket) {
-  for (const tab of TABS) {
-    const state = await evaluate(
-      socket,
-      `document.querySelector('[data-nav="${tab}"]').click();
+   for (const tab of TABS) {
+      const state = await evaluate(
+         socket,
+         `document.querySelector('[data-nav="${tab}"]').click();
        await new Promise((resolve) => { setTimeout(resolve, ${TAB_SETTLE_MS}); });
        const page = document.querySelector('[data-tab="${tab}"]');
        return { isVisible: Boolean(page) && !page.hidden, heading: page?.querySelector('h1')?.textContent ?? '' };`,
-    );
+      );
 
-    check(`tab ${tab}`, state.isVisible && state.heading.length > 0, `heading "${state.heading}"`);
-    console.log(`      screenshot ${await saveScreenshot(socket, `tab-${tab}.png`)}`);
-  }
+      check(
+         `tab ${tab}`,
+         state.isVisible && state.heading.length > 0,
+         `heading "${state.heading}"`,
+      );
+      console.log(`      screenshot ${await saveScreenshot(socket, `tab-${tab}.png`)}`);
+   }
 }
 
 /**
  * @param {WebSocket} socket
  */
 async function runInAppSuite(socket) {
-  await evaluate(socket, `document.querySelector('[data-nav="tests"]').click(); return true;`);
-  await wait(TAB_SETTLE_MS);
+   await evaluate(socket, `document.querySelector('[data-nav="tests"]').click(); return true;`);
+   await wait(TAB_SETTLE_MS);
 
-  const hasButton = await evaluate(
-    socket,
-    `const button = document.querySelector('[data-action="run-tests"]');
+   const hasButton = await evaluate(
+      socket,
+      `const button = document.querySelector('[data-action="run-tests"]');
      if (!button || button.disabled) { return false; }
      button.click();
      return true;`,
-  );
+   );
 
-  check(
-    "start in-app test suite",
-    hasButton,
-    hasButton ? "started" : "Run tests button missing or disabled",
-  );
+   check(
+      "start in-app test suite",
+      hasButton,
+      hasButton ? "started" : "Run tests button missing or disabled",
+   );
 
-  if (!hasButton) {
-    return;
-  }
+   if (!hasButton) {
+      return;
+   }
 
-  const deadline = Date.now() + SUITE_TIMEOUT_MS;
+   const deadline = Date.now() + SUITE_TIMEOUT_MS;
 
-  let state = "";
+   let state = "";
 
-  while (Date.now() < deadline) {
-    await wait(POLL_INTERVAL_MS);
-    state = await evaluate(
+   while (Date.now() < deadline) {
+      await wait(POLL_INTERVAL_MS);
+      state = await evaluate(
+         socket,
+         `return document.querySelector('[data-testid="test-summary"]')?.dataset.state ?? '';`,
+      );
+
+      if (state === "done") {
+         break;
+      }
+   }
+
+   check(
+      "in-app test suite finished",
+      state === "done",
+      state === "done" ? "done" : `still "${state}" after timeout`,
+   );
+
+   const results = await evaluate(
       socket,
-      `return document.querySelector('[data-testid="test-summary"]')?.dataset.state ?? '';`,
-    );
-
-    if (state === "done") {
-      break;
-    }
-  }
-
-  check(
-    "in-app test suite finished",
-    state === "done",
-    state === "done" ? "done" : `still "${state}" after timeout`,
-  );
-
-  const results = await evaluate(
-    socket,
-    `return [...document.querySelectorAll('[data-test-id]')].map((item) => {
+      `return [...document.querySelectorAll('[data-test-id]')].map((item) => {
        return {
          id: item.dataset.testId,
          status: item.dataset.status,
          details: item.querySelector('.tests-itemDetails')?.textContent ?? '',
        };
      });`,
-  );
+   );
 
-  check("in-app tests listed", results.length > 0, `${results.length} tests`);
+   check("in-app tests listed", results.length > 0, `${results.length} tests`);
 
-  for (const result of results) {
-    if (result.status === "skipped") {
-      console.log(`SKIP  ${result.id}: ${result.details}`);
-      continue;
-    }
+   for (const result of results) {
+      if (result.status === "skipped") {
+         console.log(`SKIP  ${result.id}: ${result.details}`);
+         continue;
+      }
 
-    check(result.id, result.status === "pass", `${result.status}. ${result.details}`);
-  }
+      check(result.id, result.status === "pass", `${result.status}. ${result.details}`);
+   }
 
-  console.log(`      screenshot ${await saveScreenshot(socket, "tests-result.png")}`);
+   console.log(`      screenshot ${await saveScreenshot(socket, "tests-result.png")}`);
 }
 
 async function main() {
-  fs.mkdirSync(outputDir, { recursive: true });
-  console.log(`Bridge: ${bridgeURL}`);
-  console.log(`Output: ${outputDir}\n`);
+   fs.mkdirSync(outputDir, { recursive: true });
+   console.log(`Bridge: ${bridgeURL}`);
+   console.log(`Output: ${outputDir}\n`);
 
-  const socket = await connect(),
-    title = await evaluate(socket, "return document.title;");
+   const socket = await connect(),
+      title = await evaluate(socket, "return document.title;");
 
-  check("app loaded", title === "Device AI Demo", `title "${title}"`);
+   check("app loaded", title === "Device AI Demo", `title "${title}"`);
 
-  await checkTabs(socket);
-  await runInAppSuite(socket);
-  socket.close();
+   await checkTabs(socket);
+   await runInAppSuite(socket);
+   socket.close();
 
-  console.log(
-    failures.length
-      ? `\n${failures.length} check(s) failed: ${failures.join(", ")}`
-      : "\nAll checks passed.",
-  );
-  process.exitCode = failures.length ? 1 : 0;
+   console.log(
+      failures.length
+         ? `\n${failures.length} check(s) failed: ${failures.join(", ")}`
+         : "\nAll checks passed.",
+   );
+   process.exitCode = failures.length ? 1 : 0;
 }
 
 main().catch((error) => {
-  console.error(`\nQA run aborted: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
+   console.error(`\nQA run aborted: ${error instanceof Error ? error.message : String(error)}`);
+   process.exitCode = 1;
 });

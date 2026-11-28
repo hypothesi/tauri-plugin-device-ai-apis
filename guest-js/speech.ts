@@ -8,37 +8,37 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { createDeviceAiError } from "./errors";
 import { isTauri, hasWebSpeechRecognition, hasWebSpeechSynthesis } from "./platform";
 import type {
-  RecognitionOptions,
-  RecognitionResult,
-  SpeechTranscriptEvent,
-  SpeechTranscriptListener,
-  SynthesisOptions,
-  Voice,
+   RecognitionOptions,
+   RecognitionResult,
+   SpeechTranscriptEvent,
+   SpeechTranscriptListener,
+   SynthesisOptions,
+   Voice,
 } from "./types";
 import {
-  webRecognize,
-  webStartRecognition,
-  webStopRecognition,
-  webSynthesize,
-  webGetVoices,
+   webRecognize,
+   webStartRecognition,
+   webStopRecognition,
+   webSynthesize,
+   webGetVoices,
 } from "./web-speech";
 
 const activeUnlisteners = new Map<string, UnlistenFn>();
 
 function recognitionUnavailable(): never {
-  throw createDeviceAiError(
-    "FEATURE_NOT_AVAILABLE",
-    "Speech recognition not available on this platform",
-    { feature: "speechRecognition" },
-  );
+   throw createDeviceAiError(
+      "FEATURE_NOT_AVAILABLE",
+      "Speech recognition not available on this platform",
+      { feature: "speechRecognition" },
+   );
 }
 
 function synthesisUnavailable(): never {
-  throw createDeviceAiError(
-    "FEATURE_NOT_AVAILABLE",
-    "Speech synthesis not available on this platform",
-    { feature: "speechSynthesis" },
-  );
+   throw createDeviceAiError(
+      "FEATURE_NOT_AVAILABLE",
+      "Speech synthesis not available on this platform",
+      { feature: "speechSynthesis" },
+   );
 }
 
 /**
@@ -51,12 +51,12 @@ function synthesisUnavailable(): never {
  * @returns An unlisten function to stop receiving events.
  */
 export async function onSpeechTranscript(listener: SpeechTranscriptListener): Promise<UnlistenFn> {
-  if (isTauri()) {
-    return listen<SpeechTranscriptEvent>("plugin:device-ai-apis:speech-transcript", (event) => {
-      listener(event.payload);
-    });
-  }
-  return () => {};
+   if (isTauri()) {
+      return listen<SpeechTranscriptEvent>("plugin:device-ai-apis:speech-transcript", (event) => {
+         listener(event.payload);
+      });
+   }
+   return () => {};
 }
 
 /**
@@ -66,31 +66,31 @@ export async function onSpeechTranscript(listener: SpeechTranscriptListener): Pr
  * events are held until the ID is known and then replayed for the matching session only.
  */
 async function startNativeSession(
-  start: () => Promise<string>,
-  onTranscript: SpeechTranscriptListener,
+   start: () => Promise<string>,
+   onTranscript: SpeechTranscriptListener,
 ): Promise<string> {
-  const early: SpeechTranscriptEvent[] = [];
-  let startedID: string | undefined;
+   const early: SpeechTranscriptEvent[] = [];
+   let startedID: string | undefined;
 
-  const unlisten = await onSpeechTranscript((event) => {
-    if (startedID === undefined) {
-      early.push(event);
-    } else if (event.sessionId === startedID) {
-      onTranscript(event);
-    }
-  });
+   const unlisten = await onSpeechTranscript((event) => {
+      if (startedID === undefined) {
+         early.push(event);
+      } else if (event.sessionId === startedID) {
+         onTranscript(event);
+      }
+   });
 
-  try {
-    const sessionId = await start();
+   try {
+      const sessionId = await start();
 
-    startedID = sessionId;
-    activeUnlisteners.set(sessionId, unlisten);
-    early.filter((event) => event.sessionId === sessionId).forEach(onTranscript);
-    return sessionId;
-  } catch (error) {
-    unlisten();
-    throw error;
-  }
+      startedID = sessionId;
+      activeUnlisteners.set(sessionId, unlisten);
+      early.filter((event) => event.sessionId === sessionId).forEach(onTranscript);
+      return sessionId;
+   } catch (error) {
+      unlisten();
+      throw error;
+   }
 }
 
 /**
@@ -114,15 +114,15 @@ async function startNativeSession(
  * ```
  */
 export async function recognize(options?: RecognitionOptions): Promise<RecognitionResult> {
-  if (isTauri()) {
-    return invoke<RecognitionResult>("plugin:device-ai-apis|speech_recognize", {
-      options: options ?? {},
-    });
-  }
-  if (hasWebSpeechRecognition()) {
-    return webRecognize(options);
-  }
-  return recognitionUnavailable();
+   if (isTauri()) {
+      return invoke<RecognitionResult>("plugin:device-ai-apis|speech_recognize", {
+         options: options ?? {},
+      });
+   }
+   if (hasWebSpeechRecognition()) {
+      return webRecognize(options);
+   }
+   return recognitionUnavailable();
 }
 
 /**
@@ -137,19 +137,19 @@ export async function recognize(options?: RecognitionOptions): Promise<Recogniti
  * @returns The session ID.
  */
 export async function startRecognition(
-  options?: RecognitionOptions,
-  onTranscript?: SpeechTranscriptListener,
+   options?: RecognitionOptions,
+   onTranscript?: SpeechTranscriptListener,
 ): Promise<string> {
-  if (isTauri()) {
-    const start = (): Promise<string> =>
-      invoke<string>("plugin:device-ai-apis|speech_recognize_start", { options: options ?? {} });
+   if (isTauri()) {
+      const start = (): Promise<string> =>
+         invoke<string>("plugin:device-ai-apis|speech_recognize_start", { options: options ?? {} });
 
-    return onTranscript ? startNativeSession(start, onTranscript) : start();
-  }
-  if (hasWebSpeechRecognition()) {
-    return webStartRecognition(options, onTranscript);
-  }
-  return recognitionUnavailable();
+      return onTranscript ? startNativeSession(start, onTranscript) : start();
+   }
+   if (hasWebSpeechRecognition()) {
+      return webStartRecognition(options, onTranscript);
+   }
+   return recognitionUnavailable();
 }
 
 /**
@@ -159,24 +159,24 @@ export async function startRecognition(
  * @returns The final recognition result.
  */
 export async function stopRecognition(sessionId: string): Promise<RecognitionResult> {
-  const unlisten = activeUnlisteners.get(sessionId);
+   const unlisten = activeUnlisteners.get(sessionId);
 
-  activeUnlisteners.delete(sessionId);
-  if (isTauri()) {
-    try {
-      return await invoke<RecognitionResult>("plugin:device-ai-apis|speech_recognize_stop", {
-        sessionId,
-      });
-    } finally {
-      // Kept until the stop call returns so the final transcript is not missed.
-      unlisten?.();
-    }
-  }
-  // Web sessions start with 'web-speech-' prefix
-  if (sessionId.startsWith("web-speech-")) {
-    return webStopRecognition(sessionId);
-  }
-  return recognitionUnavailable();
+   activeUnlisteners.delete(sessionId);
+   if (isTauri()) {
+      try {
+         return await invoke<RecognitionResult>("plugin:device-ai-apis|speech_recognize_stop", {
+            sessionId,
+         });
+      } finally {
+         // Kept until the stop call returns so the final transcript is not missed.
+         unlisten?.();
+      }
+   }
+   // Web sessions start with 'web-speech-' prefix
+   if (sessionId.startsWith("web-speech-")) {
+      return webStopRecognition(sessionId);
+   }
+   return recognitionUnavailable();
 }
 
 /**
@@ -197,16 +197,16 @@ export async function stopRecognition(sessionId: string): Promise<RecognitionRes
  * ```
  */
 export async function synthesize(text: string, options?: SynthesisOptions): Promise<void> {
-  if (isTauri()) {
-    return invoke<void>("plugin:device-ai-apis|speech_synthesize", {
-      text,
-      options: options ?? {},
-    });
-  }
-  if (hasWebSpeechSynthesis()) {
-    return webSynthesize(text, options);
-  }
-  return synthesisUnavailable();
+   if (isTauri()) {
+      return invoke<void>("plugin:device-ai-apis|speech_synthesize", {
+         text,
+         options: options ?? {},
+      });
+   }
+   if (hasWebSpeechSynthesis()) {
+      return webSynthesize(text, options);
+   }
+   return synthesisUnavailable();
 }
 
 /**
@@ -226,11 +226,11 @@ export async function synthesize(text: string, options?: SynthesisOptions): Prom
  * ```
  */
 export async function getVoices(): Promise<Voice[]> {
-  if (isTauri()) {
-    return invoke<Voice[]>("plugin:device-ai-apis|speech_get_voices");
-  }
-  if (hasWebSpeechSynthesis()) {
-    return webGetVoices();
-  }
-  return synthesisUnavailable();
+   if (isTauri()) {
+      return invoke<Voice[]>("plugin:device-ai-apis|speech_get_voices");
+   }
+   if (hasWebSpeechSynthesis()) {
+      return webGetVoices();
+   }
+   return synthesisUnavailable();
 }

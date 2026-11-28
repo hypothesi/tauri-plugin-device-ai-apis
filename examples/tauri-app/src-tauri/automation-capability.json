@@ -1,6 +1,6 @@
 {
-  "identifier": "desktop-automation",
-  "description": "Debug-only automation bridge used by scripts/qa-runner.mjs",
-  "windows": ["main"],
-  "permissions": ["mcp-bridge:default"]
+   "identifier": "desktop-automation",
+   "description": "Debug-only automation bridge used by scripts/qa-runner.mjs",
+   "windows": ["main"],
+   "permissions": ["mcp-bridge:default"]
 }

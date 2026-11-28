@@ -1,0 +1,15 @@
+{
+   "tabWidth": 3,
+   "ignorePatterns": [
+      "**/*.md",
+      "**/*.toml",
+      "**/*.yml",
+      "**/*.yaml",
+      ".beads/**",
+      "ai.json",
+      "permissions/**",
+      "**/gen/**",
+      "**/dist/**",
+      "dist-js/**"
+   ]
+}

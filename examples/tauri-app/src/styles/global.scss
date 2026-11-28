@@ -1,4 +1,4 @@
-@use 'tokens';
+@use "tokens";
 
 * {
    box-sizing: border-box;
@@ -59,7 +59,6 @@ img {
 .sr-only {
    @include sr-only;
 }
-
 
 .icon {
    flex: none;

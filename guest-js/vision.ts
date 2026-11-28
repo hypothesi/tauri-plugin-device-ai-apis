@@ -5,15 +5,15 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Barcode,
-  BarcodeOptions,
-  Classification,
-  ClassificationOptions,
-  Face,
-  FaceOptions,
-  ImageSource,
-  OcrOptions,
-  TextRecognitionResult,
+   Barcode,
+   BarcodeOptions,
+   Classification,
+   ClassificationOptions,
+   Face,
+   FaceOptions,
+   ImageSource,
+   OcrOptions,
+   TextRecognitionResult,
 } from "./types";
 import { isTauri, hasBarcodeDetection } from "./platform";
 import { webDetectBarcodes } from "./web-barcode";
@@ -38,18 +38,18 @@ import { webDetectBarcodes } from "./web-barcode";
  * ```
  */
 export async function recognizeText(
-  image: ImageSource,
-  options?: OcrOptions,
+   image: ImageSource,
+   options?: OcrOptions,
 ): Promise<TextRecognitionResult> {
-  if (!isTauri()) {
-    throw new Error(
-      "Text recognition (OCR) requires native platform APIs and is not available in the browser.",
-    );
-  }
-  return invoke<TextRecognitionResult>("plugin:device-ai-apis|vision_recognize_text", {
-    image,
-    options: options ?? {},
-  });
+   if (!isTauri()) {
+      throw new Error(
+         "Text recognition (OCR) requires native platform APIs and is not available in the browser.",
+      );
+   }
+   return invoke<TextRecognitionResult>("plugin:device-ai-apis|vision_recognize_text", {
+      image,
+      options: options ?? {},
+   });
 }
 
 /**
@@ -73,19 +73,19 @@ export async function recognizeText(
  * ```
  */
 export async function detectBarcodes(
-  image: ImageSource,
-  options?: BarcodeOptions,
+   image: ImageSource,
+   options?: BarcodeOptions,
 ): Promise<Barcode[]> {
-  if (isTauri()) {
-    return invoke<Barcode[]>("plugin:device-ai-apis|vision_detect_barcodes", {
-      image,
-      options: options ?? {},
-    });
-  }
-  if (hasBarcodeDetection()) {
-    return webDetectBarcodes(image, options);
-  }
-  throw new Error("Barcode detection not available on this platform");
+   if (isTauri()) {
+      return invoke<Barcode[]>("plugin:device-ai-apis|vision_detect_barcodes", {
+         image,
+         options: options ?? {},
+      });
+   }
+   if (hasBarcodeDetection()) {
+      return webDetectBarcodes(image, options);
+   }
+   throw new Error("Barcode detection not available on this platform");
 }
 
 /**
@@ -107,15 +107,15 @@ export async function detectBarcodes(
  * ```
  */
 export async function detectFaces(image: ImageSource, options?: FaceOptions): Promise<Face[]> {
-  if (!isTauri()) {
-    throw new Error(
-      "Face detection requires native platform APIs and is not available in the browser.",
-    );
-  }
-  return invoke<Face[]>("plugin:device-ai-apis|vision_detect_faces", {
-    image,
-    options: options ?? {},
-  });
+   if (!isTauri()) {
+      throw new Error(
+         "Face detection requires native platform APIs and is not available in the browser.",
+      );
+   }
+   return invoke<Face[]>("plugin:device-ai-apis|vision_detect_faces", {
+      image,
+      options: options ?? {},
+   });
 }
 
 /**
@@ -139,16 +139,16 @@ export async function detectFaces(image: ImageSource, options?: FaceOptions): Pr
  * ```
  */
 export async function classifyImage(
-  image: ImageSource,
-  options?: ClassificationOptions,
+   image: ImageSource,
+   options?: ClassificationOptions,
 ): Promise<Classification[]> {
-  if (!isTauri()) {
-    throw new Error(
-      "Image classification requires native platform APIs and is not available in the browser.",
-    );
-  }
-  return invoke<Classification[]>("plugin:device-ai-apis|vision_classify_image", {
-    image,
-    options: options ?? {},
-  });
+   if (!isTauri()) {
+      throw new Error(
+         "Image classification requires native platform APIs and is not available in the browser.",
+      );
+   }
+   return invoke<Classification[]>("plugin:device-ai-apis|vision_classify_image", {
+      image,
+      options: options ?? {},
+   });
 }

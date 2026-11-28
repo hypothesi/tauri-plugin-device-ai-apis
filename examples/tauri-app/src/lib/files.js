@@ -5,22 +5,22 @@
  * @returns {Promise<string>}
  */
 export function blobToDataURL(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
+   return new Promise((resolve, reject) => {
+      const reader = new FileReader();
 
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-        return;
-      }
+      reader.onload = () => {
+         if (typeof reader.result === "string") {
+            resolve(reader.result);
+            return;
+         }
 
-      reject(new Error("Could not read the file as a data URL."));
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error("Could not read the file."));
-    };
-    reader.readAsDataURL(blob);
-  });
+         reject(new Error("Could not read the file as a data URL."));
+      };
+      reader.onerror = () => {
+         reject(reader.error ?? new Error("Could not read the file."));
+      };
+      reader.readAsDataURL(blob);
+   });
 }
 
 /**
@@ -30,7 +30,7 @@ export function blobToDataURL(blob) {
  * @returns {string}
  */
 export function dataURLToBase64(dataURL) {
-  return dataURL.slice(dataURL.indexOf(",") + 1);
+   return dataURL.slice(dataURL.indexOf(",") + 1);
 }
 
 /**
@@ -38,7 +38,7 @@ export function dataURLToBase64(dataURL) {
  * @returns {Promise<string>}
  */
 export async function blobToBase64(blob) {
-  return dataURLToBase64(await blobToDataURL(blob));
+   return dataURLToBase64(await blobToDataURL(blob));
 }
 
 /**
@@ -46,11 +46,11 @@ export async function blobToBase64(blob) {
  * @returns {Promise<Blob>}
  */
 export async function fetchSample(fileName) {
-  const response = await fetch(`/samples/${fileName}`);
+   const response = await fetch(`/samples/${fileName}`);
 
-  if (!response.ok) {
-    throw new Error(`Could not load the sample ${fileName} (HTTP ${response.status}).`);
-  }
+   if (!response.ok) {
+      throw new Error(`Could not load the sample ${fileName} (HTTP ${response.status}).`);
+   }
 
-  return response.blob();
+   return response.blob();
 }

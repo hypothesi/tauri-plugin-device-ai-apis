@@ -1,5 +1,5 @@
 const PERCENT = 100,
-  MS_PER_SECOND = 1000;
+   MS_PER_SECOND = 1000;
 
 const languageNames = new Intl.DisplayNames(undefined, { type: "language" });
 
@@ -8,29 +8,29 @@ const languageNames = new Intl.DisplayNames(undefined, { type: "language" });
  * @param {number} [digits]
  */
 export function formatPercent(value, digits = 0) {
-  return `${(value * PERCENT).toFixed(digits)}%`;
+   return `${(value * PERCENT).toFixed(digits)}%`;
 }
 
 /**
  * @param {number} ms
  */
 export function formatDuration(ms) {
-  if (ms < MS_PER_SECOND) {
-    return `${Math.round(ms)} ms`;
-  }
+   if (ms < MS_PER_SECOND) {
+      return `${Math.round(ms)} ms`;
+   }
 
-  return `${(ms / MS_PER_SECOND).toFixed(2)} s`;
+   return `${(ms / MS_PER_SECOND).toFixed(2)} s`;
 }
 
 /**
  * @param {string} code A BCP-47 language tag.
  */
 export function getLanguageName(code) {
-  try {
-    return languageNames.of(code) ?? code;
-  } catch {
-    return code;
-  }
+   try {
+      return languageNames.of(code) ?? code;
+   } catch {
+      return code;
+   }
 }
 
 /**
@@ -40,9 +40,9 @@ export function getLanguageName(code) {
  * @returns {string[]}
  */
 export function listWords(value) {
-  return value
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s']/gu, " ")
-    .split(/\s+/)
-    .filter(Boolean);
+   return value
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s']/gu, " ")
+      .split(/\s+/)
+      .filter(Boolean);
 }

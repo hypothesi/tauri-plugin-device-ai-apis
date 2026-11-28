@@ -6,10 +6,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Capabilities, FeatureStatus } from "./types";
 import {
-  isTauri,
-  hasWebSpeechRecognition,
-  hasWebSpeechSynthesis,
-  hasBarcodeDetection,
+   isTauri,
+   hasWebSpeechRecognition,
+   hasWebSpeechSynthesis,
+   hasBarcodeDetection,
 } from "./platform";
 
 /**
@@ -34,52 +34,52 @@ import {
  * ```
  */
 export async function getCapabilities(): Promise<Capabilities> {
-  if (isTauri()) {
-    return invoke<Capabilities>("plugin:device-ai-apis|get_capabilities");
-  }
-  // Return web capabilities when not in Tauri
-  return getWebCapabilities();
+   if (isTauri()) {
+      return invoke<Capabilities>("plugin:device-ai-apis|get_capabilities");
+   }
+   // Return web capabilities when not in Tauri
+   return getWebCapabilities();
 }
 
 /**
  * Get capabilities available via Web APIs.
  */
 function getWebCapabilities(): Capabilities {
-  const notAvailable: FeatureStatus = {
-    available: false,
-    onDevice: false,
-    requiresPermission: false,
-  };
+   const notAvailable: FeatureStatus = {
+      available: false,
+      onDevice: false,
+      requiresPermission: false,
+   };
 
-  return {
-    speechRecognition: hasWebSpeechRecognition()
-      ? {
-          available: true,
-          onDevice: false, // Web Speech API typically uses cloud
-          requiresPermission: true,
-        }
-      : notAvailable,
-    speechSynthesis: hasWebSpeechSynthesis()
-      ? {
-          available: true,
-          onDevice: true,
-          requiresPermission: false,
-        }
-      : notAvailable,
-    textRecognition: notAvailable, // No standard web API for OCR
-    barcodeDetection: hasBarcodeDetection()
-      ? {
-          available: true,
-          onDevice: true,
-          requiresPermission: false,
-        }
-      : notAvailable,
-    faceDetection: notAvailable, // Shape Detection API face detection has very limited support
-    imageClassification: notAvailable,
-    languageIdentification: notAvailable,
-    translation: notAvailable,
-    languageModel: notAvailable, // No browser standard for on-device LLMs
-  };
+   return {
+      speechRecognition: hasWebSpeechRecognition()
+         ? {
+              available: true,
+              onDevice: false, // Web Speech API typically uses cloud
+              requiresPermission: true,
+           }
+         : notAvailable,
+      speechSynthesis: hasWebSpeechSynthesis()
+         ? {
+              available: true,
+              onDevice: true,
+              requiresPermission: false,
+           }
+         : notAvailable,
+      textRecognition: notAvailable, // No standard web API for OCR
+      barcodeDetection: hasBarcodeDetection()
+         ? {
+              available: true,
+              onDevice: true,
+              requiresPermission: false,
+           }
+         : notAvailable,
+      faceDetection: notAvailable, // Shape Detection API face detection has very limited support
+      imageClassification: notAvailable,
+      languageIdentification: notAvailable,
+      translation: notAvailable,
+      languageModel: notAvailable, // No browser standard for on-device LLMs
+   };
 }
 
 /**
@@ -91,10 +91,10 @@ function getWebCapabilities(): Capabilities {
  * @returns Whether the feature is available.
  */
 export async function isFeatureAvailable(feature: keyof Capabilities): Promise<boolean> {
-  try {
-    const caps = await getCapabilities();
-    return caps[feature]?.available ?? false;
-  } catch {
-    return false;
-  }
+   try {
+      const caps = await getCapabilities();
+      return caps[feature]?.available ?? false;
+   } catch {
+      return false;
+   }
 }
