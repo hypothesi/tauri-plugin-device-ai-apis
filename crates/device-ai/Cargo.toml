@@ -12,35 +12,53 @@ categories = ["api-bindings", "multimedia"]
 readme = "README.md"
 
 [features]
-default = ["speech", "vision", "text", "llm"]
-speech = []
-vision = []
-text = []
+default = ["speech", "vision", "text", "translation", "llm"]
+speech = [
+  "dep:base64",
+  "dep:block2",
+  "dep:objc2",
+  "dep:objc2-av-foundation",
+  "dep:objc2-foundation",
+  "dep:objc2-speech",
+  "dep:uuid",
+  "windows/Foundation",
+  "windows/Foundation_Collections",
+  "windows/Globalization",
+  "windows/Media_Core",
+  "windows/Media_SpeechRecognition",
+  "windows/Media_SpeechSynthesis",
+  "windows/Storage_Streams",
+]
+vision = [
+  "dep:base64",
+  "dep:objc2",
+  "dep:objc2-core-image",
+  "dep:objc2-foundation",
+  "dep:objc2-vision",
+  "windows/Foundation",
+  "windows/Foundation_Collections",
+  "windows/Globalization",
+  "windows/Graphics_Imaging",
+  "windows/Media_Ocr",
+  "windows/Storage_Streams",
+]
+text = ["dep:objc2-foundation", "dep:objc2-natural-language"]
+translation = []
 llm = []
 
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 thiserror = "=2.0.21"
-base64 = "=0.23.1"
-uuid = { version = "=1.29.3", features = ["v4"] }
+base64 = { version = "=0.23.1", optional = true }
+uuid = { version = "=1.29.3", features = ["v4"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = [
-  "Foundation",
-  "Foundation_Collections",
-  "Storage_Streams",
-  "Media_Core",
-  "Media_SpeechRecognition",
-  "Media_SpeechSynthesis",
-  "Media_Ocr",
-  "Globalization",
-  "Graphics_Imaging",
-] }
+windows = { version = "=0.62.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "=0.6.5", features = ["exception", "catch-all"] }
-objc2-foundation = { version = "=0.3.2", features = [
+objc2 = { version = "=0.6.5", features = ["exception", "catch-all"], optional = true }
+objc2-foundation = { version = "=0.3.2", optional = true, features = [
   "NSString",
   "NSArray",
   "NSBundle",
@@ -54,14 +72,17 @@ objc2-foundation = { version = "=0.3.2", features = [
   "NSURL",
   "NSValue",
 ] }
-objc2-natural-language = { version = "=0.3.2", features = ["NLLanguage", "NLLanguageRecognizer"] }
-objc2-speech = "=0.3.2"
-objc2-av-foundation = { version = "=0.3.2", default-features = false, features = [
+objc2-natural-language = { version = "=0.3.2", optional = true, features = [
+  "NLLanguage",
+  "NLLanguageRecognizer",
+] }
+objc2-speech = { version = "=0.3.2", optional = true }
+objc2-av-foundation = { version = "=0.3.2", default-features = false, optional = true, features = [
   "std",
   "block2",
   "AVCaptureDevice",
   "AVMediaFormat",
 ] }
-objc2-vision = "=0.3.2"
-objc2-core-image = "=0.3.2"
-block2 = "=0.6.2"
+objc2-vision = { version = "=0.3.2", optional = true }
+objc2-core-image = { version = "=0.3.2", optional = true }
+block2 = { version = "=0.6.2", optional = true }

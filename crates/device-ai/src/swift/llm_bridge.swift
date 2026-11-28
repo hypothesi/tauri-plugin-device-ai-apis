@@ -646,8 +646,7 @@ private struct DeviceInfoTool: FoundationModels.Tool {
 /// Build the tools a request asks for.
 ///
 /// Throws `INVALID_ARGUMENTS` for anything the bridge cannot execute: a tool type that is
-/// not built in (including `custom`), a tool with `parameters`, a tool listed twice, and
-/// images that no `ocr` or `barcode` tool reads. `ocr` and `barcode` are left out when
+/// not built in, a tool listed twice, and images that no `ocr` or `barcode` tool reads. `ocr` and `barcode` are left out when
 /// there are no images, because they have nothing to inspect.
 private func buildTools(
     from toolDTOs: [ToolDTO]?,
@@ -670,11 +669,6 @@ private func buildTools(
             throw BridgeError.invalidArguments("Tool '\(tool.type)' is listed more than once")
         }
         seenTypes.insert(tool.type)
-        guard tool.parameters == nil else {
-            throw BridgeError.invalidArguments(
-                "Tool '\(tool.name ?? tool.type)' has parameters, but only built-in tools without parameters are supported"
-            )
-        }
         let name = tool.name ?? tool.type
         switch tool.type {
         case "ocr" where !imageDataList.isEmpty:
@@ -739,10 +733,6 @@ private func buildTools(
 
 // MARK: - Model and Session Setup
 
-private let privateCloudComputeTarget = "private-cloud-compute"
-
-/// FoundationModels exposes no API to choose a Private Cloud Compute model, so the
-/// `private-cloud-compute` target is rejected instead of silently running on-device.
 private func makeSystemLanguageModel(modelTarget: String?, useCase: String?) throws -> SystemLanguageModel {
     let isContentTagging: Bool
     switch modelTarget?.lowercased() {
@@ -750,10 +740,6 @@ private func makeSystemLanguageModel(modelTarget: String?, useCase: String?) thr
         isContentTagging = false
     case "content-tagging", "contenttagging":
         isContentTagging = true
-    case privateCloudComputeTarget:
-        throw BridgeError.invalidArguments(
-            "Model target '\(privateCloudComputeTarget)' is not available: FoundationModels on this OS only runs on-device models"
-        )
     case let other?:
         throw BridgeError.invalidArguments("Unknown model target '\(other)'")
     }
@@ -934,7 +920,6 @@ private struct ToolDTO: Decodable {
     let type: String
     let name: String?
     let description: String?
-    let parameters: AnyCodableDTO?
 }
 
 private struct ToolCallDTO: Encodable {
@@ -1010,7 +995,6 @@ private struct ModelCapabilitiesDTO: Encodable {
     let topKSupport: Bool
     let summarize: Bool
     let rewrite: Bool
-    let multimodal: Bool
     let structuredOutput: Bool
     let toolCalling: Bool
 }
@@ -1073,7 +1057,6 @@ public func getModelInfo() -> UnsafeMutablePointer<CChar>? {
             topKSupport: true,
             summarize: true,
             rewrite: true,
-            multimodal: false,
             structuredOutput: true,
             toolCalling: true
         ),

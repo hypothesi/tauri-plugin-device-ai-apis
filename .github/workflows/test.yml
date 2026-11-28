@@ -47,6 +47,13 @@ jobs:
             libssl-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo lint-clippy
+      - name: cargo clippy (feature combinations)
+        run: |
+          for features in "" speech vision text translation llm "speech,vision,text,translation,llm"; do
+            echo "device-ai features: [$features]"
+            cargo clippy --locked -p device-ai --no-default-features --features "$features" --all-targets -- -D warnings
+          done
+          cargo clippy --locked -p tauri-plugin-device-ai-apis --no-default-features --all-targets -- -D warnings
 
   test:
     needs: [fmt, clippy]

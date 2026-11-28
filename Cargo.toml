@@ -42,9 +42,17 @@ categories = ["api-bindings", "multimedia"]
 [workspace]
 members = ["crates/device-ai"]
 
+[features]
+default = ["speech", "vision", "text", "translation", "llm"]
+speech = ["device-ai/speech"]
+vision = ["device-ai/vision"]
+text = ["device-ai/text"]
+translation = ["device-ai/translation"]
+llm = ["device-ai/llm"]
+
 [dependencies]
 tauri = { version = "=2.11.6" }
-device-ai = { version = "=0.3.0", path = "crates/device-ai" }
+device-ai = { version = "=0.3.0", path = "crates/device-ai", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 

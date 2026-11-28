@@ -32,37 +32,50 @@
 //!     println!("speech recognition: {}", caps.speech_recognition.available);
 //!     println!("OCR: {}", caps.text_recognition.available);
 //!
+//! # #[cfg(feature = "vision")] {
 //!     // Run OCR on an image
 //!     let result = ai.vision().recognize_text(
 //!         ImageSource::from_path("receipt.png"),
 //!         OcrOptions::new(),
 //!     )?;
 //!     println!("recognized: {}", result.text);
+//! # }
 //!
 //!     Ok(())
 //! }
 //! ```
 //!
-//! ## Feature flags
+//! ## Cargo features
 //!
-//! Enable or disable individual capabilities by disabling default features:
+//! All five features are enabled by default. Disable the default features and list the ones
+//! you need:
 //!
 //! ```toml
 //! [dependencies]
 //! device-ai = { version = "0.3", default-features = false, features = ["speech", "vision"] }
 //! ```
 //!
-//! | Feature | Description |
-//! |---------|-------------|
-//! | `speech` | Speech recognition and speech synthesis |
-//! | `vision` | OCR, barcode detection, face detection, image classification |
-//! | `text` | Language identification |
-//! | `llm` | On-device language model (macOS only) |
+//! | Feature | Enables | macOS frameworks |
+//! |---------|---------|------------------|
+//! | `speech` | [`DeviceAi::speech`]: speech recognition and speech synthesis | Speech, AVFoundation, AVFAudio |
+//! | `vision` | [`DeviceAi::vision`]: OCR, barcode detection, face detection, image classification | Vision, Core Image |
+//! | `text` | [`Text::identify_language`] | NaturalLanguage |
+//! | `translation` | [`Text::translate`] and [`Text::check_translation_availability`] | Translation, through a Swift bridge |
+//! | `llm` | [`DeviceAi::llm`]: the on-device language model | FoundationModels, through a Swift bridge |
+//!
+//! [`DeviceAi::text`] exists when `text` or `translation` is enabled. A disabled feature
+//! removes its methods, its backend code, and its platform dependencies, and
+//! [`DeviceAi::capabilities`] reports it unavailable. The model types and [`Error`] stay
+//! available with any set of features.
+//!
+//! The Swift bridges are compiled for macOS 26 and link the Swift runtime. A build without
+//! `translation` and `llm` compiles no Swift and links neither FoundationModels nor
+//! Translation.
 
 mod capabilities;
 mod error;
 mod models;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(all(target_os = "macos", feature = "speech"), test))]
 mod speech_live_ctrl;
 
 #[cfg(target_os = "macos")]
@@ -75,7 +88,7 @@ pub use capabilities::get_platform_capabilities;
 pub use error::{Error, ErrorDetails, Result};
 pub use models::*;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(feature = "llm", not(any(target_os = "macos", target_os = "windows"))))]
 const LANGUAGE_MODEL_UNAVAILABLE_REASON: &str = "Language model not available on this platform";
 
 /// Entry point for the device AI library.
@@ -131,6 +144,7 @@ impl DeviceAi {
     /// Access speech-related APIs.
     ///
     /// Provides speech recognition and speech synthesis capabilities.
+    #[cfg(feature = "speech")]
     pub fn speech(&self) -> Speech<'_> {
         Speech(self)
     }
@@ -138,13 +152,16 @@ impl DeviceAi {
     /// Access vision-related APIs.
     ///
     /// Provides OCR, barcode detection, face detection, and image classification.
+    #[cfg(feature = "vision")]
     pub fn vision(&self) -> Vision<'_> {
         Vision(self)
     }
 
     /// Access text-related APIs.
     ///
-    /// Provides language identification and translation.
+    /// Provides language identification (feature `text`) and translation (feature
+    /// `translation`).
+    #[cfg(any(feature = "text", feature = "translation"))]
     pub fn text(&self) -> Text<'_> {
         Text(self)
     }
@@ -152,6 +169,7 @@ impl DeviceAi {
     /// Access language-model APIs.
     ///
     /// Provides on-device LLM generation, summarization, and rewriting (macOS only).
+    #[cfg(feature = "llm")]
     pub fn llm(&self) -> Llm<'_> {
         Llm(self)
     }
@@ -180,8 +198,10 @@ impl DeviceAi {
 ///     Ok(())
 /// }
 /// ```
+#[cfg(feature = "speech")]
 pub struct Speech<'a>(&'a DeviceAi);
 
+#[cfg(feature = "speech")]
 impl Speech<'_> {
     /// Perform one-shot speech recognition.
     ///
@@ -254,15 +274,6 @@ impl Speech<'_> {
         }
     }
 
-    /// Start listening to the microphone without receiving transcripts as they arrive.
-    ///
-    /// The same as [`start_recognition_with`](Self::start_recognition_with) with a callback
-    /// that ignores every transcript; call [`stop_recognition`](Self::stop_recognition) for
-    /// the result.
-    pub fn start_recognition(&self, options: RecognitionOptions) -> Result<SpeechSessionId> {
-        self.start_recognition_with(options, |_| {})
-    }
-
     /// Start streaming speech recognition from the microphone.
     ///
     /// Returns once the microphone is listening (after any permission prompt), with a
@@ -284,7 +295,7 @@ impl Speech<'_> {
     ///
     /// fn main() -> device_ai::Result<()> {
     ///     let ai = DeviceAi::new();
-    ///     let session_id = ai.speech().start_recognition_with(
+    ///     let session_id = ai.speech().start_recognition(
     ///         RecognitionOptions::new().interim_results(true),
     ///         |event| println!("{} (final: {})", event.text, event.is_final),
     ///     )?;
@@ -295,7 +306,7 @@ impl Speech<'_> {
     ///     Ok(())
     /// }
     /// ```
-    pub fn start_recognition_with<F>(
+    pub fn start_recognition<F>(
         &self,
         options: RecognitionOptions,
         on_transcript: F,
@@ -429,8 +440,10 @@ impl Speech<'_> {
 ///     Ok(())
 /// }
 /// ```
+#[cfg(feature = "vision")]
 pub struct Vision<'a>(&'a DeviceAi);
 
+#[cfg(feature = "vision")]
 impl Vision<'_> {
     /// Recognize text in an image (OCR).
     ///
@@ -483,8 +496,7 @@ impl Vision<'_> {
     /// When `options.formats` is not empty, only those formats are returned. Symbologies
     /// without a [`BarcodeFormat`] are returned as [`BarcodeFormat::Unknown`]; micro QR and
     /// micro PDF417 codes are returned as QR and PDF417. An EAN-13 code that starts with 0
-    /// is returned as [`BarcodeFormat::UpcA`] with its 12-digit value. `parsed_data` is
-    /// always `None` on macOS, because Vision does not interpret the payload.
+    /// is returned as [`BarcodeFormat::UpcA`] with its 12-digit value.
     pub fn detect_barcodes(
         &self,
         image: ImageSource,
@@ -554,27 +566,31 @@ impl Vision<'_> {
 
 /// Text-related APIs.
 ///
-/// Provides access to language identification and translation.
-///
-/// # Example
-///
-/// ```no_run
-/// use device_ai::DeviceAi;
-///
-/// fn main() -> device_ai::Result<()> {
-///     let ai = DeviceAi::new();
-///
-///     let result = ai.text().identify_language("Hello world")?;
-///     println!("detected: {} (confidence: {})", result.language, result.confidence);
-///     Ok(())
-/// }
-/// ```
+/// Provides access to language identification (feature `text`) and translation (feature
+/// `translation`).
+#[cfg(any(feature = "text", feature = "translation"))]
 pub struct Text<'a>(&'a DeviceAi);
 
+#[cfg(any(feature = "text", feature = "translation"))]
 impl Text<'_> {
     /// Identify the language of text.
     ///
     /// Detects the most likely language for the given text. Currently only available on macOS.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use device_ai::DeviceAi;
+    ///
+    /// fn main() -> device_ai::Result<()> {
+    ///     let ai = DeviceAi::new();
+    ///
+    ///     let result = ai.text().identify_language("Hello world")?;
+    ///     println!("detected: {} (confidence: {})", result.language, result.confidence);
+    ///     Ok(())
+    /// }
+    /// ```
+    #[cfg(feature = "text")]
     pub fn identify_language(&self, text: &str) -> Result<LanguageIdentification> {
         let _ = self.0;
 
@@ -591,6 +607,10 @@ impl Text<'_> {
     }
 
     /// Check translation availability between two languages.
+    ///
+    /// Never returns an error for an unsupported target: the status is then
+    /// [`TranslationStatus::Unsupported`].
+    #[cfg(feature = "translation")]
     pub fn check_translation_availability(
         &self,
         from: &str,
@@ -617,6 +637,7 @@ impl Text<'_> {
     ///
     /// Uses Apple's on-device translation. Requires macOS 26; other targets return
     /// [`Error::FeatureNotAvailable`].
+    #[cfg(feature = "translation")]
     pub fn translate(&self, text: &str, from: &str, to: &str) -> Result<Translation> {
         let _ = self.0;
 
@@ -663,8 +684,10 @@ impl Text<'_> {
 ///     Ok(())
 /// }
 /// ```
+#[cfg(feature = "llm")]
 pub struct Llm<'a>(&'a DeviceAi);
 
+#[cfg(feature = "llm")]
 impl Llm<'_> {
     /// Check whether the on-device language model is available.
     ///
@@ -931,26 +954,38 @@ impl Llm<'_> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(all(
+    not(target_os = "macos"),
+    any(
+        feature = "speech",
+        feature = "vision",
+        feature = "text",
+        feature = "translation"
+    )
+))]
 fn feature_not_available(feature: &str) -> Error {
     Error::FeatureNotAvailable {
         feature: feature.to_string(),
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(feature = "llm", not(any(target_os = "macos", target_os = "windows"))))]
 fn llm_not_available() -> Error {
     Error::LlmNotAvailable {
         reason: LANGUAGE_MODEL_UNAVAILABLE_REASON.to_string(),
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(
+    test,
+    target_os = "macos",
+    any(feature = "speech", feature = "translation")
+))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(feature = "translation")]
     fn test_translate_empty_text() {
         let ai = DeviceAi::new();
         let result = ai.text().translate("", "en", "es").unwrap();
@@ -960,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(feature = "speech")]
     fn test_stop_recognition_nonexistent_session() {
         let ai = DeviceAi::new();
         let result = ai
@@ -976,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(feature = "translation")]
     fn test_translate_rejects_embedded_nul() {
         let ai = DeviceAi::new();
         let error = ai.text().translate("hello\0world", "en", "es").unwrap_err();

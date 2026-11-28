@@ -1,12 +1,26 @@
-use std::io::{BufRead, Write};
-use std::sync::mpsc;
-use std::{env, process, thread};
+//! Runs one call of the library from the command line. A subcommand whose Cargo feature is
+//! disabled prints the usage.
 
+#[cfg(feature = "speech")]
+use std::io::{BufRead, Write};
+#[cfg(feature = "speech")]
+use std::sync::mpsc;
+#[cfg(feature = "speech")]
+use std::thread;
+use std::{env, process};
+
+#[cfg(feature = "vision")]
 use device_ai::{
-    BarcodeFormat, BarcodeOptions, ClassificationOptions, DeviceAi, FaceOptions, ImageSource,
-    LlmGenerateOptions, LlmRewriteOptions, LlmRewriteTone, LlmSessionOptions, LlmStreamEvent,
-    LlmSummarizeOptions, OcrOptions, RecognitionOptions, Result, SynthesisOptions,
+    BarcodeFormat, BarcodeOptions, ClassificationOptions, FaceOptions, ImageSource, OcrOptions,
 };
+use device_ai::{DeviceAi, Result};
+#[cfg(feature = "llm")]
+use device_ai::{
+    LlmGenerateOptions, LlmRewriteOptions, LlmRewriteTone, LlmSessionOptions, LlmStreamEvent,
+    LlmSummarizeOptions,
+};
+#[cfg(feature = "speech")]
+use device_ai::{RecognitionOptions, SynthesisOptions};
 use serde::Serialize;
 
 fn main() -> Result<()> {
@@ -20,6 +34,7 @@ fn main() -> Result<()> {
 
     match command.as_str() {
         "capabilities" => print_json(&ai.capabilities()),
+        #[cfg(feature = "speech")]
         "speech-recognize" => {
             let options = match args.next() {
                 Some(path) => RecognitionOptions::new()
@@ -30,8 +45,11 @@ fn main() -> Result<()> {
 
             print_json(&ai.speech().recognize(options)?)
         }
+        #[cfg(feature = "speech")]
         "speech-stream" => speech_stream(&ai),
+        #[cfg(feature = "speech")]
         "speech-voices" => print_json(&ai.speech().voices()?),
+        #[cfg(feature = "speech")]
         "speech-speak" => {
             let mut options = SynthesisOptions::new();
             let mut words = Vec::new();
@@ -51,6 +69,7 @@ fn main() -> Result<()> {
             println!("Speech synthesis completed.");
             Ok(())
         }
+        #[cfg(feature = "vision")]
         "vision-ocr" => {
             let path = require_next(&mut args, "vision-ocr <image-path>");
             print_json(
@@ -58,6 +77,7 @@ fn main() -> Result<()> {
                     .recognize_text(ImageSource::from_path(path), OcrOptions::new())?,
             )
         }
+        #[cfg(feature = "vision")]
         "vision-barcodes" => {
             let path = require_next(&mut args, BARCODES_USAGE);
             let formats = args.map(|name| {
@@ -70,6 +90,7 @@ fn main() -> Result<()> {
                 BarcodeOptions::new().with_formats(formats),
             )?)
         }
+        #[cfg(feature = "vision")]
         "vision-faces" => {
             let mut options = FaceOptions::new();
             let mut path = None;
@@ -88,6 +109,7 @@ fn main() -> Result<()> {
                     .detect_faces(ImageSource::from_path(path), options)?,
             )
         }
+        #[cfg(feature = "vision")]
         "vision-classify" => {
             let path = require_next(&mut args, "vision-classify <image-path>");
             print_json(
@@ -99,11 +121,20 @@ fn main() -> Result<()> {
                 )?,
             )
         }
+        #[cfg(feature = "text")]
         "text-language" => {
             let text = require_remaining(args);
 
             print_json(&ai.text().identify_language(&text)?)
         }
+        #[cfg(feature = "translation")]
+        "text-translation-availability" => {
+            let from = require_next(&mut args, "text-translation-availability <from> <to>");
+            let to = require_next(&mut args, "text-translation-availability <from> <to>");
+
+            print_json(&ai.text().check_translation_availability(&from, &to)?)
+        }
+        #[cfg(feature = "translation")]
         "text-translate" => {
             let from = require_next(&mut args, "text-translate <from> <to> <text>");
             let to = require_next(&mut args, "text-translate <from> <to> <text>");
@@ -111,13 +142,17 @@ fn main() -> Result<()> {
 
             print_json(&ai.text().translate(&text, &from, &to)?)
         }
+        #[cfg(feature = "llm")]
         "llm-availability" => print_json(&ai.llm().check_availability()?),
+        #[cfg(feature = "llm")]
         "llm-model-info" => print_json(&ai.llm().model_info()?),
+        #[cfg(feature = "llm")]
         "llm-generate" => {
             let prompt = require_remaining(args);
 
             print_json(&ai.llm().generate(LlmGenerateOptions::new(prompt))?)
         }
+        #[cfg(feature = "llm")]
         "llm-stream" => {
             let prompt = require_remaining(args);
 
@@ -128,6 +163,7 @@ fn main() -> Result<()> {
                 })?;
             Ok(())
         }
+        #[cfg(feature = "llm")]
         "llm-session" => {
             let prompt = require_remaining(args);
 
@@ -137,6 +173,7 @@ fn main() -> Result<()> {
             print_json(&reply)?;
             ai.llm().destroy_session(session_id)
         }
+        #[cfg(feature = "llm")]
         "llm-session-stream" => {
             let prompt = require_remaining(args);
 
@@ -150,11 +187,13 @@ fn main() -> Result<()> {
             ai.llm().destroy_session(session_id)?;
             result
         }
+        #[cfg(feature = "llm")]
         "llm-summarize" => {
             let text = require_remaining(args);
 
             print_json(&ai.llm().summarize(LlmSummarizeOptions::new(text))?)
         }
+        #[cfg(feature = "llm")]
         "llm-rewrite" => {
             let tone = require_next(&mut args, "llm-rewrite <casual|formal|professional> <text>");
             let text = require_remaining(args);
@@ -183,11 +222,12 @@ fn main() -> Result<()> {
 }
 
 /// Prints transcripts as they arrive and stops on Enter, or when the speaker pauses.
+#[cfg(feature = "speech")]
 fn speech_stream(ai: &DeviceAi) -> Result<()> {
     let (ended_sender, ended) = mpsc::channel::<()>();
     let enter_pressed = ended_sender.clone();
 
-    let session_id = ai.speech().start_recognition_with(
+    let session_id = ai.speech().start_recognition(
         RecognitionOptions::new().interim_results(true),
         move |event| {
             if event.is_final {
@@ -211,10 +251,22 @@ fn speech_stream(ai: &DeviceAi) -> Result<()> {
     print_json(&ai.speech().stop_recognition(session_id)?)
 }
 
+#[cfg(any(
+    feature = "speech",
+    feature = "text",
+    feature = "translation",
+    feature = "llm"
+))]
 fn collect_remaining(args: impl Iterator<Item = String>) -> String {
     args.collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(any(
+    feature = "speech",
+    feature = "text",
+    feature = "translation",
+    feature = "llm"
+))]
 fn require_remaining(args: impl Iterator<Item = String>) -> String {
     let value = collect_remaining(args);
 
@@ -231,6 +283,7 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "llm")]
 fn print_stream_event(event: LlmStreamEvent) {
     match event {
         LlmStreamEvent::Delta { content } => print!("{content}"),
@@ -260,28 +313,45 @@ fn print_stream_event(event: LlmStreamEvent) {
     }
 }
 
+#[cfg(any(feature = "vision", feature = "translation", feature = "llm"))]
 fn require_next(args: &mut impl Iterator<Item = String>, usage: &str) -> String {
     require_one(args.next(), usage)
 }
 
+#[cfg(any(
+    feature = "speech",
+    feature = "vision",
+    feature = "translation",
+    feature = "llm"
+))]
 fn require_one(value: Option<String>, usage: &str) -> String {
     value.unwrap_or_else(|| usage_error(usage))
 }
 
+#[cfg(feature = "speech")]
 fn require_number(value: Option<String>) -> f32 {
     require_one(value, SPEAK_USAGE)
         .parse()
         .unwrap_or_else(|_| usage_error(SPEAK_USAGE))
 }
 
+#[cfg(any(
+    feature = "speech",
+    feature = "vision",
+    feature = "translation",
+    feature = "llm"
+))]
 fn usage_error(usage: &str) -> ! {
     eprintln!("Usage: cargo run -p device-ai --example device-ai -- {usage}");
     process::exit(1);
 }
 
+#[cfg(feature = "speech")]
 const SPEAK_USAGE: &str =
     "speech-speak [--rate <x>] [--pitch <x>] [--volume <x>] [--voice <id>] <text>";
+#[cfg(feature = "vision")]
 const BARCODES_USAGE: &str = "vision-barcodes <image-path> [format...]";
+#[cfg(feature = "vision")]
 const FACES_USAGE: &str = "vision-faces [--landmarks] [--attributes] <image-path>";
 
 fn print_usage() {
@@ -297,6 +367,7 @@ fn print_usage() {
   cargo run -p device-ai --example device-ai -- vision-faces [--landmarks] [--attributes] <image-path>
   cargo run -p device-ai --example device-ai -- vision-classify <image-path>
   cargo run -p device-ai --example device-ai -- text-language <text>
+  cargo run -p device-ai --example device-ai -- text-translation-availability <from> <to>
   cargo run -p device-ai --example device-ai -- text-translate <from> <to> <text>
   cargo run -p device-ai --example device-ai -- llm-availability
   cargo run -p device-ai --example device-ai -- llm-model-info

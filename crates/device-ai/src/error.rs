@@ -35,9 +35,6 @@ pub enum Error {
     #[error("Image processing failed: {message}")]
     ImageProcessingFailed { message: String },
 
-    #[error("Invalid image format: expected {expected}, got {actual}")]
-    InvalidImageFormat { expected: String, actual: String },
-
     #[error("Invalid image data")]
     InvalidImageData,
 
@@ -98,7 +95,6 @@ impl Error {
             Error::NoSpeechDetected => "NO_SPEECH_DETECTED",
             Error::InvalidSessionId { .. } => "INVALID_SESSION_ID",
             Error::ImageProcessingFailed { .. } => "IMAGE_PROCESSING_FAILED",
-            Error::InvalidImageFormat { .. } => "INVALID_IMAGE_FORMAT",
             Error::InvalidImageData => "INVALID_IMAGE_DATA",
             Error::TextProcessingFailed { .. } => "TEXT_PROCESSING_FAILED",
             Error::TranslationFailed { .. } => "TRANSLATION_FAILED",
@@ -149,10 +145,6 @@ impl Error {
                 session_id: or_message(details.session_id),
             },
             "IMAGE_PROCESSING_FAILED" => Error::ImageProcessingFailed { message },
-            "INVALID_IMAGE_FORMAT" => Error::InvalidImageFormat {
-                expected: details.expected.unwrap_or_default(),
-                actual: or_message(details.actual),
-            },
             "INVALID_IMAGE_DATA" => Error::InvalidImageData,
             "TEXT_PROCESSING_FAILED" => Error::TextProcessingFailed { message },
             "TRANSLATION_FAILED" => Error::TranslationFailed { message },
@@ -214,11 +206,6 @@ impl Error {
                     ..Default::default()
                 })
             }
-            Error::InvalidImageFormat { expected, actual } => Some(ErrorDetails {
-                expected: Some(expected.clone()),
-                actual: Some(actual.clone()),
-                ..Default::default()
-            }),
             Error::LlmNotAvailable { reason } => Some(ErrorDetails {
                 reason: Some(reason.clone()),
                 ..Default::default()
@@ -259,10 +246,6 @@ pub struct ErrorDetails {
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actual: Option<String>,
 }
 
 /// Serializable error response sent to the frontend.
@@ -372,11 +355,6 @@ mod tests {
             .code(),
             Error::ImageProcessingFailed {
                 message: "test".to_string(),
-            }
-            .code(),
-            Error::InvalidImageFormat {
-                expected: "test".to_string(),
-                actual: "test".to_string(),
             }
             .code(),
             Error::InvalidImageData.code(),
@@ -492,14 +470,6 @@ mod tests {
             .to_string(),
             "Image processing failed: corrupt"
         );
-        assert_eq!(
-            Error::InvalidImageFormat {
-                expected: "RGBA".to_string(),
-                actual: "RGB".to_string()
-            }
-            .to_string(),
-            "Invalid image format: expected RGBA, got RGB"
-        );
         assert_eq!(Error::InvalidImageData.to_string(), "Invalid image data");
         assert_eq!(
             Error::TextProcessingFailed {
@@ -575,7 +545,7 @@ mod tests {
 
     #[test]
     fn test_from_code_round_trips_every_code() {
-        const CODES: [&str; 23] = [
+        const CODES: [&str; 22] = [
             "FEATURE_NOT_AVAILABLE",
             "PERMISSION_REQUIRED",
             "PERMISSION_DENIED",
@@ -585,7 +555,6 @@ mod tests {
             "NO_SPEECH_DETECTED",
             "INVALID_SESSION_ID",
             "IMAGE_PROCESSING_FAILED",
-            "INVALID_IMAGE_FORMAT",
             "INVALID_IMAGE_DATA",
             "TEXT_PROCESSING_FAILED",
             "TRANSLATION_FAILED",

@@ -1,7 +1,8 @@
 fn main() {
-    // Set only when the Swift bridge (FoundationModels and Translation) compiled and is
-    // linked. Without it, macos.rs uses fallbacks that report the features as unavailable.
-    println!("cargo::rustc-check-cfg=cfg(has_swift_bridge)");
+    // Set only when a Swift bridge compiled and is linked. Without it, the module that uses
+    // the bridge falls back to reporting its feature unavailable.
+    println!("cargo::rustc-check-cfg=cfg(has_llm_bridge)");
+    println!("cargo::rustc-check-cfg=cfg(has_translation_bridge)");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "macos" {
@@ -15,48 +16,82 @@ mod macos {
     use std::{path::Path, process::Command};
 
     /// When set to `1`, a Swift bridge that fails to compile fails the build instead of
-    /// producing a library without language model and translation support.
+    /// producing a library without its feature.
     const REQUIRE_BRIDGE_ENV: &str = "DEVICE_AI_REQUIRE_SWIFT_BRIDGE";
+
+    /// A Swift source compiled into its own static library when its Cargo feature is on.
+    struct Bridge {
+        cargo_feature_env: &'static str,
+        name: &'static str,
+        framework: &'static str,
+        cfg: &'static str,
+    }
+
+    const BRIDGES: [Bridge; 2] = [
+        Bridge {
+            cargo_feature_env: "CARGO_FEATURE_LLM",
+            name: "llm_bridge",
+            framework: "FoundationModels",
+            cfg: "has_llm_bridge",
+        },
+        Bridge {
+            cargo_feature_env: "CARGO_FEATURE_TRANSLATION",
+            name: "translation_bridge",
+            framework: "Translation",
+            cfg: "has_translation_bridge",
+        },
+    ];
 
     pub fn init() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rerun-if-env-changed={REQUIRE_BRIDGE_ENV}");
 
-        match compile_swift_bridges() {
-            Ok(()) => {
-                println!("cargo:rustc-link-lib=framework=FoundationModels");
-                println!("cargo:rustc-link-lib=framework=Translation");
-                println!("cargo:rustc-cfg=has_swift_bridge");
-                link_swift_runtime();
-            }
-            Err(message) => {
-                if std::env::var(REQUIRE_BRIDGE_ENV).as_deref() == Ok("1") {
-                    panic!("{REQUIRE_BRIDGE_ENV}=1 and the Swift bridge failed: {message}");
+        let mut linked_any = false;
+        for bridge in BRIDGES
+            .iter()
+            .filter(|bridge| std::env::var_os(bridge.cargo_feature_env).is_some())
+        {
+            match compile_swift_bridge(bridge.name) {
+                Ok(()) => {
+                    println!("cargo:rustc-link-lib=framework={}", bridge.framework);
+                    println!("cargo:rustc-cfg={}", bridge.cfg);
+                    linked_any = true;
                 }
-                for line in message.lines() {
-                    println!("cargo:warning={line}");
+                Err(message) => {
+                    if std::env::var(REQUIRE_BRIDGE_ENV).as_deref() == Ok("1") {
+                        panic!(
+                            "{REQUIRE_BRIDGE_ENV}=1 and the Swift bridge {} failed: {message}",
+                            bridge.name
+                        );
+                    }
+                    for line in message.lines() {
+                        println!("cargo:warning={line}");
+                    }
+                    println!(
+                        "cargo:warning={} features will report unavailable (requires the macOS 26 SDK)",
+                        bridge.framework
+                    );
                 }
-                println!(
-                    "cargo:warning=Language model and translation features will report unavailable (requires the macOS 26 SDK)"
-                );
             }
+        }
+
+        if linked_any {
+            link_swift_runtime();
         }
     }
 
-    /// Compile the FoundationModels and Translation bridges into a static archive.
-    fn compile_swift_bridges() -> Result<(), String> {
+    /// Compile `src/swift/<name>.swift` into the static archive `libdevice_ai_<name>.a`.
+    /// Each bridge is its own Swift module, so either one can be left out.
+    fn compile_swift_bridge(name: &str) -> Result<(), String> {
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
-        let sources = [
-            format!("{manifest_dir}/src/swift/llm_bridge.swift"),
-            format!("{manifest_dir}/src/swift/translation_bridge.swift"),
-        ];
+        let source = format!("{manifest_dir}/src/swift/{name}.swift");
 
-        println!("cargo:rerun-if-changed=src/swift/llm_bridge.swift");
-        println!("cargo:rerun-if-changed=src/swift/translation_bridge.swift");
+        println!("cargo:rerun-if-changed=src/swift/{name}.swift");
 
         let out_dir = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR is not set: {e}"))?;
-        let obj_path = format!("{out_dir}/swift_bridge.o");
-        let lib_path = format!("{out_dir}/libswift_bridge.a");
+        let library = format!("device_ai_{name}");
+        let obj_path = format!("{out_dir}/{library}.o");
+        let lib_path = format!("{out_dir}/lib{library}.a");
 
         let target = std::env::var("TARGET").unwrap_or_default();
         let arch = if target.contains("aarch64") {
@@ -68,8 +103,10 @@ mod macos {
 
         let swiftc = Command::new("swiftc")
             .arg("-c")
-            .args(&sources)
+            .arg(&source)
             .args([
+                "-module-name",
+                &library,
                 "-o",
                 &obj_path,
                 "-target",
@@ -82,7 +119,7 @@ mod macos {
             .map_err(|e| format!("swiftc could not be run: {e}"))?;
         if !swiftc.status.success() {
             return Err(format!(
-                "Swift bridge compilation failed:\n{}",
+                "Swift bridge {name} compilation failed:\n{}",
                 String::from_utf8_lossy(&swiftc.stderr)
             ));
         }
@@ -99,7 +136,7 @@ mod macos {
         }
 
         println!("cargo:rustc-link-search=native={out_dir}");
-        println!("cargo:rustc-link-lib=static=swift_bridge");
+        println!("cargo:rustc-link-lib=static={library}");
         Ok(())
     }
 

@@ -7,7 +7,7 @@ use device_ai::{
 };
 use tauri::{command, ipc::Channel, AppHandle, Runtime};
 
-use super::run_blocking;
+use super::{parse_argument, run_blocking};
 use crate::Result;
 
 /// Check if on-device language model is available.
@@ -26,8 +26,9 @@ pub async fn llm_get_model_info<R: Runtime>(app: AppHandle<R>) -> Result<LlmMode
 #[command]
 pub async fn llm_generate<R: Runtime>(
     app: AppHandle<R>,
-    options: LlmGenerateOptions,
+    options: serde_json::Value,
 ) -> Result<LlmGenerateResult> {
+    let options: LlmGenerateOptions = parse_argument("options", options)?;
     run_blocking(app, move |api| api.llm_generate(options)).await
 }
 
@@ -35,9 +36,10 @@ pub async fn llm_generate<R: Runtime>(
 #[command]
 pub async fn llm_generate_stream<R: Runtime>(
     app: AppHandle<R>,
-    options: LlmGenerateOptions,
+    options: serde_json::Value,
     on_event: Channel<LlmStreamEvent>,
 ) -> Result<()> {
+    let options: LlmGenerateOptions = parse_argument("options", options)?;
     run_blocking(app, move |api| api.llm_generate_stream(options, on_event)).await
 }
 
@@ -45,9 +47,12 @@ pub async fn llm_generate_stream<R: Runtime>(
 #[command]
 pub async fn llm_create_session<R: Runtime>(
     app: AppHandle<R>,
-    options: Option<LlmSessionOptions>,
+    options: Option<serde_json::Value>,
 ) -> Result<LlmSessionId> {
-    let options = options.unwrap_or_default();
+    let options: LlmSessionOptions = options
+        .map(|options| parse_argument("options", options))
+        .transpose()?
+        .unwrap_or_default();
     run_blocking(app, move |api| api.llm_create_session(options)).await
 }
 

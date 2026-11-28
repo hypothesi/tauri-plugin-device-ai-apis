@@ -562,9 +562,6 @@ pub struct Barcode {
     pub raw_value: String,
     /// Bounding box of the barcode.
     pub bounding_box: BoundingBox,
-    /// Parsed data, if applicable (e.g., URL, contact info).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parsed_data: Option<serde_json::Value>,
 }
 
 /// Options for face detection.
@@ -806,9 +803,6 @@ pub struct LlmModelCapabilities {
     pub summarize: bool,
     /// Whether text rewriting is supported.
     pub rewrite: bool,
-    /// Whether the model itself reads images in the prompt. When false, images are only
-    /// read by the `ocr` and `barcode` tools.
-    pub multimodal: bool,
     /// Whether schema-constrained structured output is supported.
     pub structured_output: bool,
     /// Whether perception and system tool calling is supported.
@@ -867,98 +861,102 @@ pub enum ToolCallingMode {
     None,
 }
 
-/// A tool definition available to the language model.
+/// A built-in tool the language model can call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmToolType {
+    /// Recognize text in the request's images. Left out when the request has no images.
+    Ocr,
+    /// Detect barcodes in the request's images. Left out when the request has no images.
+    Barcode,
+    /// Identify the language of a text snippet.
+    IdentifyLanguage,
+    /// Get the current local date, time, timezone, and locale.
+    CurrentDatetime,
+    /// Read the plain-text contents of the system clipboard.
+    ReadClipboard,
+    /// Get OS version, CPU count, memory, thermal state, and low-power mode status.
+    DeviceInfo,
+}
+
+/// A tool available to the language model. A tool type listed twice is rejected with
+/// `INVALID_ARGUMENTS`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmTool {
-    /// Built-in tool type: "ocr", "barcode", "identify_language", "current_datetime",
-    /// "read_clipboard", or "device_info".
-    ///
-    /// Only built-in tools can run. Any other type, including "custom", is rejected with
-    /// `INVALID_ARGUMENTS`, as is a type listed twice. "ocr" and "barcode" are left out when
-    /// the request has no images.
-    pub r#type: String,
+    /// Which built-in tool this is.
+    pub r#type: LlmToolType,
     /// Name the model sees for the tool. Defaults to the type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Description the model sees in place of the built-in one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Not supported: built-in tools define their own arguments. A tool with parameters is
-    /// rejected with `INVALID_ARGUMENTS`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<serde_json::Value>,
 }
 
 impl LlmTool {
     /// Built-in system OCR perception tool.
     pub fn ocr() -> Self {
         Self {
-            r#type: "ocr".to_string(),
+            r#type: LlmToolType::Ocr,
             name: Some("ocr".to_string()),
             description: Some("Recognize printed and handwritten text in image inputs".to_string()),
-            parameters: None,
         }
     }
 
     /// Built-in system barcode reader perception tool.
     pub fn barcode() -> Self {
         Self {
-            r#type: "barcode".to_string(),
+            r#type: LlmToolType::Barcode,
             name: Some("barcode".to_string()),
             description: Some(
                 "Detect and decode 1D and 2D barcodes or QR codes in image inputs".to_string(),
             ),
-            parameters: None,
         }
     }
 
     /// Built-in language identification tool using NaturalLanguage.
     pub fn identify_language() -> Self {
         Self {
-            r#type: "identify_language".to_string(),
+            r#type: LlmToolType::IdentifyLanguage,
             name: Some("identify_language".to_string()),
             description: Some(
                 "Identify the dominant language (BCP-47 tag) of a text snippet".to_string(),
             ),
-            parameters: None,
         }
     }
 
     /// Built-in current date, time, timezone, and locale tool.
     pub fn current_datetime() -> Self {
         Self {
-            r#type: "current_datetime".to_string(),
+            r#type: LlmToolType::CurrentDatetime,
             name: Some("current_datetime".to_string()),
             description: Some(
                 "Get the current local date, time, timezone, and user locale".to_string(),
             ),
-            parameters: None,
         }
     }
 
     /// Built-in clipboard reader tool.
     pub fn read_clipboard() -> Self {
         Self {
-            r#type: "read_clipboard".to_string(),
+            r#type: LlmToolType::ReadClipboard,
             name: Some("read_clipboard".to_string()),
             description: Some(
                 "Read the current plain-text contents of the system clipboard".to_string(),
             ),
-            parameters: None,
         }
     }
 
     /// Built-in device and OS diagnostics tool.
     pub fn device_info() -> Self {
         Self {
-            r#type: "device_info".to_string(),
+            r#type: LlmToolType::DeviceInfo,
             name: Some("device_info".to_string()),
             description: Some(
                 "Get OS version, CPU count, memory, thermal state, and low-power mode status"
                     .to_string(),
             ),
-            parameters: None,
         }
     }
 }
@@ -973,6 +971,16 @@ pub struct LlmToolCall {
     pub name: String,
     /// Arguments provided to the tool.
     pub arguments: serde_json::Value,
+}
+
+/// The on-device model a request runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LlmModelTarget {
+    /// The general-purpose on-device model.
+    System,
+    /// The on-device model with the content-tagging adapter.
+    ContentTagging,
 }
 
 /// Use case specialization for the language model.
@@ -993,25 +1001,21 @@ pub struct LlmGenerateOptions {
     pub prompt: String,
     /// Optional images for the `ocr` and `barcode` tools.
     ///
-    /// Apple FoundationModels takes text prompts only, so the model never sees the images
-    /// (`LlmModelCapabilities::multimodal` is false on macOS). The model reads them by
-    /// calling `ocr` or `barcode` with an image index. A request with images and neither
+    /// Apple FoundationModels takes text prompts only, so the model never sees the images.
+    /// The model reads them by calling `ocr` or `barcode` with an image index. A request with images and neither
     /// of those tools is rejected with `INVALID_ARGUMENTS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<ImageSource>>,
     /// Optional JSON schema constraining structured output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_schema: Option<serde_json::Value>,
-    /// Optional model target: "system" (default) or "content-tagging".
-    ///
-    /// "private-cloud-compute" is accepted by the type, but no current OS lets an app
-    /// choose a Private Cloud Compute model, so macOS rejects it with `INVALID_ARGUMENTS`.
+    /// Optional model target. Defaults to [`LlmModelTarget::System`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model_target: Option<String>,
+    pub model_target: Option<LlmModelTarget>,
     /// Optional model use case specialization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_case: Option<LlmUseCase>,
-    /// Optional perception or custom tools enabled for generation.
+    /// Optional built-in tools enabled for generation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<LlmTool>>,
     /// Mode for tool calling (auto, required, none).
@@ -1083,9 +1087,9 @@ impl LlmGenerateOptions {
         self
     }
 
-    /// Set the model target ("system" or "content-tagging"; see the `model_target` field).
-    pub fn model_target(mut self, model_target: impl Into<String>) -> Self {
-        self.model_target = Some(model_target.into());
+    /// Set the model target.
+    pub fn model_target(mut self, model_target: LlmModelTarget) -> Self {
+        self.model_target = Some(model_target);
         self
     }
 
@@ -1260,16 +1264,13 @@ pub enum LlmStreamEvent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmSessionOptions {
-    /// Optional model target: "system" (default) or "content-tagging".
-    ///
-    /// "private-cloud-compute" is accepted by the type, but no current OS lets an app
-    /// choose a Private Cloud Compute model, so macOS rejects it with `INVALID_ARGUMENTS`.
+    /// Optional model target. Defaults to [`LlmModelTarget::System`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model_target: Option<String>,
+    pub model_target: Option<LlmModelTarget>,
     /// Optional model use case specialization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_case: Option<LlmUseCase>,
-    /// Optional perception or custom tools enabled for the session.
+    /// Optional built-in tools enabled for the session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<LlmTool>>,
     /// Mode for tool calling (auto, required, none).
@@ -1296,9 +1297,9 @@ impl LlmSessionOptions {
         Self::default()
     }
 
-    /// Set the model target ("system" or "content-tagging"; see the `model_target` field).
-    pub fn model_target(mut self, model_target: impl Into<String>) -> Self {
-        self.model_target = Some(model_target.into());
+    /// Set the model target.
+    pub fn model_target(mut self, model_target: LlmModelTarget) -> Self {
+        self.model_target = Some(model_target);
         self
     }
 
@@ -1767,7 +1768,6 @@ mod tests {
                 width: 0.3,
                 height: 0.3,
             },
-            parsed_data: None,
         };
         let json = serde_json::to_string(&barcode).unwrap();
         assert!(json.contains("\"format\":\"qr_code\""));
@@ -2061,7 +2061,6 @@ mod tests {
                 top_k_support: false,
                 summarize: true,
                 rewrite: true,
-                multimodal: false,
                 structured_output: true,
                 tool_calling: true,
             },
@@ -2118,7 +2117,7 @@ mod tests {
     }
 
     #[test]
-    fn test_llm_multimodal_and_schema_options() {
+    fn test_llm_images_and_schema_options() {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -2181,7 +2180,7 @@ mod tests {
     #[test]
     fn test_llm_use_case_and_model_target_serialization() {
         let gen_opts = LlmGenerateOptions::new("Tag this article")
-            .model_target("content-tagging")
+            .model_target(LlmModelTarget::ContentTagging)
             .use_case(LlmUseCase::ContentTagging);
 
         let gen_json = serde_json::to_string(&gen_opts).unwrap();
@@ -2190,10 +2189,13 @@ mod tests {
 
         let decoded_gen: LlmGenerateOptions = serde_json::from_str(&gen_json).unwrap();
         assert_eq!(decoded_gen.use_case, Some(LlmUseCase::ContentTagging));
-        assert_eq!(decoded_gen.model_target.as_deref(), Some("content-tagging"));
+        assert_eq!(
+            decoded_gen.model_target,
+            Some(LlmModelTarget::ContentTagging)
+        );
 
         let sess_opts = LlmSessionOptions::new()
-            .model_target("system")
+            .model_target(LlmModelTarget::System)
             .use_case(LlmUseCase::General);
         let sess_json = serde_json::to_string(&sess_opts).unwrap();
         assert!(sess_json.contains("\"useCase\":\"general\""));

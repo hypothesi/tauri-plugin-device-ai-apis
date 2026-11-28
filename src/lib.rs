@@ -30,6 +30,36 @@
 //!
 //! "26+" requires macOS 26 or iOS 26. "Partial" means the browser fallback works only
 //! where the browser implements the Web Speech API or the Barcode Detection API.
+//!
+//! ## Cargo features
+//!
+//! All five features are enabled by default, and each one enables the `device-ai` feature
+//! of the same name:
+//!
+//! | Feature | Commands |
+//! |---------|----------|
+//! | `speech` | `speech_*`: speech recognition and speech synthesis |
+//! | `vision` | `vision_*`: OCR, barcode detection, face detection, image classification |
+//! | `text` | `text_identify_language` |
+//! | `translation` | `text_translate` and `text_check_translation_availability` |
+//! | `llm` | `llm_*`: the on-device language model |
+//!
+//! The features affect desktop builds only. On iOS and Android the native plugins always
+//! include every feature.
+//!
+//! Every command and permission exists with any set of features. On desktop, a command for
+//! a compiled-out feature returns `FEATURE_NOT_AVAILABLE`, an `llm_*` command returns
+//! `LLM_NOT_AVAILABLE`, `llm_check_availability` returns `available: false` with a reason,
+//! `text_check_translation_availability` returns the status `unsupported`, and
+//! `get_capabilities` reports the feature unavailable.
+//!
+//! On macOS, `translation` and `llm` compile Swift bridges that link Translation,
+//! FoundationModels and the Swift runtime. Without both features, no Swift is compiled:
+//!
+//! ```toml
+//! [dependencies]
+//! tauri-plugin-device-ai-apis = { version = "0.3", default-features = false, features = ["speech", "vision", "text"] }
+//! ```
 
 use tauri::{
     plugin::{Builder, TauriPlugin},
