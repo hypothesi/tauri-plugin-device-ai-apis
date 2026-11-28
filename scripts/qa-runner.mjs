@@ -22,6 +22,7 @@ const DEFAULT_BRIDGE_URL = "ws://127.0.0.1:9223",
    CONNECT_TIMEOUT_MS = 10_000,
    COMMAND_TIMEOUT_MS = 60_000,
    SUITE_TIMEOUT_MS = 300_000,
+   APP_MOUNT_TIMEOUT_MS = 60_000,
    POLL_INTERVAL_MS = 1_000,
    TAB_SETTLE_MS = 400;
 
@@ -276,19 +277,38 @@ async function runInAppSuite(socket) {
    console.log(`      screenshot ${await saveScreenshot(socket, "tests-result.png")}`);
 }
 
+/**
+ * The document title is set by the static HTML, so it is readable before the app has
+ * rendered. The navigation exists only once the app is mounted.
+ *
+ * @param {WebSocket} socket
+ */
+async function waitForAppMount(socket) {
+   const deadline = Date.now() + APP_MOUNT_TIMEOUT_MS;
+
+   while (Date.now() < deadline) {
+      if (await evaluate(socket, "return document.querySelector('[data-nav]') !== null;")) {
+         return true;
+      }
+
+      await wait(POLL_INTERVAL_MS);
+   }
+
+   return false;
+}
+
 async function main() {
    fs.mkdirSync(outputDir, { recursive: true });
    console.log(`Bridge: ${bridgeURL}`);
    console.log(`Output: ${outputDir}\n`);
 
-   const socket = await connect(),
-      title = await evaluate(socket, "return document.title;");
+   const socket = await connect();
 
-   check("app loaded", title === "Device AI Demo", `title "${title}"`);
-
-   await checkTabs(socket);
-   await runInAppSuite(socket);
-   socket.close();
+   try {
+      await runChecks(socket);
+   } finally {
+      socket.close();
+   }
 
    console.log(
       failures.length
@@ -296,6 +316,22 @@ async function main() {
          : "\nAll checks passed.",
    );
    process.exitCode = failures.length ? 1 : 0;
+}
+
+/**
+ * @param {WebSocket} socket
+ */
+async function runChecks(socket) {
+   const title = await evaluate(socket, "return document.title;");
+
+   check("app loaded", title === "Device AI Demo", `title "${title}"`);
+
+   if (!(await waitForAppMount(socket))) {
+      throw new Error(`The app did not render within ${APP_MOUNT_TIMEOUT_MS} ms.`);
+   }
+
+   await checkTabs(socket);
+   await runInAppSuite(socket);
 }
 
 main().catch((error) => {
