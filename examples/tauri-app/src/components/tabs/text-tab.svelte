@@ -1,343 +1,250 @@
 <script>
-   import Icon from '@iconify/svelte';
+   import { text } from '@hypothesi/tauri-plugin-device-ai-apis';
+   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+   import Languages from '@lucide/svelte/icons/languages';
+   import Play from '@lucide/svelte/icons/play';
+   import { untrack } from 'svelte';
 
-   import { sampleLanguageTexts } from '../../demo-config.js';
+   import Button from '../ui/button.svelte';
+   import Meter from '../ui/meter.svelte';
+   import OperationOutput from '../ui/operation-output.svelte';
+   import Page from '../ui/page.svelte';
+   import Panel from '../ui/panel.svelte';
+   import ResultBlock from '../ui/result-block.svelte';
+   import SelectField from '../ui/select-field.svelte';
+   import StatusBadge from '../ui/status-badge.svelte';
+   import TextField from '../ui/text-field.svelte';
+   import { listFeatureKeys, sampleLanguageTexts, translationLanguages } from '../../lib/demo-config.js';
+   import { formatDuration, formatPercent, getLanguageName } from '../../lib/format.js';
+   import { Operation } from '../../lib/Operation.svelte.js';
 
-   let {
-      langIdText = $bindable(),
-      langIdResult,
-      isIdentifyingLang,
-      identifyLanguage,
-      translateText = $bindable(''),
-      translateFrom = $bindable('en'),
-      translateTo = $bindable('es'),
-      translateResult,
-      isTranslating,
-      handleTranslate,
-   } = $props();
+   const AVAILABILITY_BADGES = Object.freeze({
+      installed: { tone: 'success', label: 'Model installed' },
+      supported: { tone: 'warning', label: 'Supported, model download needed' },
+      unsupported: { tone: 'danger', label: 'Pair not supported' },
+   });
 
-   const languages = [
-      { code: 'en', label: 'English' },
-      { code: 'es', label: 'Spanish' },
-      { code: 'fr', label: 'French' },
-      { code: 'de', label: 'German' },
-      { code: 'it', label: 'Italian' },
-      { code: 'ja', label: 'Japanese' },
-      { code: 'ko', label: 'Korean' },
-      { code: 'pt', label: 'Portuguese' },
-      { code: 'zh', label: 'Chinese' },
-   ];
+   const identify = new Operation('text.identifyLanguage'),
+         availability = new Operation('text.checkTranslationAvailability'),
+         translate = new Operation('text.translate');
+
+   let identifyInput = $state(sampleLanguageTexts[1].value),
+       translateInput = $state('Hello! The model running this translation never leaves your device.'),
+       from = $state('en'),
+       to = $state('es');
+
+   const isSamePair = $derived(from === to),
+         pairStatus = $derived(availability.result?.status),
+         badge = $derived(pairStatus ? AVAILABILITY_BADGES[pairStatus] : null);
+
+   $effect(() => {
+      const source = from,
+            target = to;
+
+      if (source === target) {
+         return;
+      }
+
+      untrack(() => {
+         availability.run(
+            () => {
+               return text.checkTranslationAvailability(source, target);
+            },
+            {
+               summarize: (result) => {
+                  return `${source} -> ${target} ${result.status}`;
+               },
+            },
+         );
+      });
+   });
+
+   function runIdentify() {
+      identify.run(
+         () => {
+            return text.identifyLanguage(identifyInput);
+         },
+         {
+            summarize: (result) => {
+               return `${result.language} (${formatPercent(result.confidence)})`;
+            },
+         },
+      );
+   }
+
+   function runTranslate() {
+      translate.run(
+         () => {
+            return text.translate(translateInput, from, to);
+         },
+         {
+            summarize: (result) => {
+               return `${result.translatedText.length} characters`;
+            },
+         },
+      );
+   }
+
+   function swap() {
+      [ from, to ] = [ to, from ];
+   }
 </script>
 
-<div class='tab-grid'>
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:languages' />
-         <div>
-            <h2>Language identification</h2>
-            <p>Analyze a text passage and return the most likely language match.</p>
-         </div>
-      </div>
+<Page
+   title='Text'
+   description='Identify the language of a passage and translate it with on-device models.'
+   featureKeys={listFeatureKeys('text')}
+>
+   <Panel title='Language identification' api='text.identifyLanguage'>
+      <TextField label='Text' bind:value={identifyInput} multiline rows={4} disabled={identify.isPending} />
 
-      <div class='field'>
-         <label for='lang-id-input'>Text to analyze</label>
-         <textarea id='lang-id-input' bind:value={langIdText} rows='5'></textarea>
-      </div>
-
-      <div class='sample-list'>
-         {#each sampleLanguageTexts as sample}
-            <button
-               type='button'
-               class='sample-btn'
+      <div class='text-samples' role='group' aria-label='Sample text'>
+         {#each sampleLanguageTexts as sample (sample.label)}
+            <Button
+               size='sm'
+               label={sample.label}
+               disabled={identify.isPending}
+               aria-pressed={identifyInput === sample.value}
                onclick={() => {
-                  langIdText = sample.value;
+                  identifyInput = sample.value;
                }}
-            >
-               {sample.label}
-            </button>
+            />
          {/each}
       </div>
 
-      <button
-         type='button'
-         class='primary'
-         disabled={isIdentifyingLang || !langIdText.trim()}
-         onclick={identifyLanguage}
-      >
-         <span class:spin={isIdentifyingLang}>
-            <Icon icon={isIdentifyingLang ? 'lucide:loader-2' : 'lucide:search'} />
-         </span>
-         {isIdentifyingLang ? 'Analyzing...' : 'Identify language'}
-      </button>
-
-      {#if langIdResult}
-         <div class='result-card'>
-            <div class='result-pill'>
-               <span class='code'>{langIdResult.language}</span>
-               <span>{(langIdResult.confidence * 100).toFixed(1)}% confidence</span>
-            </div>
-         </div>
-      {/if}
-   </section>
-
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:repeat' />
-         <div>
-            <h2>Translation</h2>
-            <p>Translate text between languages using on-device models.</p>
-         </div>
+      <div>
+         <Button
+            variant='primary'
+            icon={Play}
+            label='Identify'
+            pendingLabel='Identifying'
+            isPending={identify.isPending}
+            disabled={!identifyInput.trim()}
+            data-action='identify-language'
+            onclick={runIdentify}
+         />
       </div>
 
-      <div class='field'>
-         <label for='translate-input'>Text to translate</label>
-         <textarea
-            id='translate-input'
-            bind:value={translateText}
-            rows='4'
-            placeholder='Enter text to translate...'
-         ></textarea>
+      <OperationOutput operation={identify} emptyIcon={Languages} emptyMessage='Pick a sample or type any text, then identify it.'>
+         {#snippet children(result)}
+            <ResultBlock
+               title='Detected language'
+               meta={[ identify.durationMs !== null && formatDuration(identify.durationMs) ]}
+               raw={result}
+               data-testid='language-result'
+            >
+               <p class='text-language'>
+                  <strong>{getLanguageName(result.language)}</strong>
+                  <code>{result.language}</code>
+               </p>
+               <Meter label='Confidence' value={result.confidence} />
+               {#if result.alternatives?.length}
+                  <p class='text-subheading'>Alternatives</p>
+                  {#each result.alternatives as alternative (alternative.language)}
+                     <Meter label={`${getLanguageName(alternative.language)} (${alternative.language})`} value={alternative.confidence} />
+                  {/each}
+               {/if}
+            </ResultBlock>
+         {/snippet}
+      </OperationOutput>
+   </Panel>
+
+   <Panel title='Translation' api={[ 'text.checkTranslationAvailability', 'text.translate' ]}>
+      <TextField label='Text' bind:value={translateInput} multiline rows={4} disabled={translate.isPending} />
+
+      <div class='text-pair'>
+         <SelectField label='From' bind:value={from} options={translationLanguages} disabled={translate.isPending} />
+         <Button
+            variant='ghost'
+            icon={ArrowLeftRight}
+            ariaLabel='Swap languages'
+            disabled={translate.isPending}
+            onclick={swap}
+         />
+         <SelectField label='To' bind:value={to} options={translationLanguages} disabled={translate.isPending} />
       </div>
 
-      <div class='lang-selectors'>
-         <div class='field select-field'>
-            <label for='from-lang'>From</label>
-            <select id='from-lang' bind:value={translateFrom}>
-               {#each languages as lang}
-                  <option value={lang.code}>{lang.label} ({lang.code})</option>
-               {/each}
-            </select>
-         </div>
+      <p class='text-availability' aria-live='polite'>
+         {#if isSamePair}
+            <StatusBadge tone='neutral' label='Choose two different languages' />
+         {:else if availability.isPending}
+            <StatusBadge tone='neutral' label='Checking availability' />
+         {:else if availability.error}
+            <StatusBadge tone='warning' label='Availability unknown' title={availability.error.message} />
+         {:else if badge}
+            <StatusBadge tone={badge.tone} label={badge.label} data-testid='translation-availability' />
+         {/if}
+      </p>
 
-         <button
-            type='button'
-            class='icon-btn swap-btn'
-            title='Swap languages'
-            onclick={() => {
-               const tmp = translateFrom;
-               translateFrom = translateTo;
-               translateTo = tmp;
-            }}
-         >
-            <Icon icon='lucide:arrow-left-right' />
-         </button>
-
-         <div class='field select-field'>
-            <label for='to-lang'>To</label>
-            <select id='to-lang' bind:value={translateTo}>
-               {#each languages as lang}
-                  <option value={lang.code}>{lang.label} ({lang.code})</option>
-               {/each}
-            </select>
-         </div>
+      <div>
+         <Button
+            variant='primary'
+            icon={Play}
+            label='Translate'
+            pendingLabel='Translating'
+            isPending={translate.isPending}
+            disabled={!translateInput.trim() || isSamePair || pairStatus === 'unsupported'}
+            data-action='translate'
+            onclick={runTranslate}
+         />
       </div>
 
-      <button
-         type='button'
-         class='primary'
-         disabled={isTranslating || !translateText.trim()}
-         onclick={handleTranslate}
-      >
-         <span class:spin={isTranslating}>
-            <Icon icon={isTranslating ? 'lucide:loader-2' : 'lucide:repeat'} />
-         </span>
-         {isTranslating ? 'Translating...' : 'Translate'}
-      </button>
-
-      {#if translateResult}
-         <div class='result-card'>
-            <div class='result-pill'>
-               <span class='code'>{translateResult.sourceLanguage} &rarr; {translateResult.targetLanguage}</span>
-            </div>
-            <p class='translated-text'>{translateResult.translatedText}</p>
-         </div>
-      {/if}
-   </section>
-</div>
+      <OperationOutput operation={translate} emptyIcon={ArrowLeftRight} emptyMessage='The translation appears here.'>
+         {#snippet children(result)}
+            <ResultBlock
+               title='Translation'
+               meta={[ `${result.sourceLanguage} -> ${result.targetLanguage}`, translate.durationMs !== null && formatDuration(translate.durationMs) ]}
+               copyText={result.translatedText}
+               raw={result}
+               data-testid='translation-result'
+            >
+               <p class='text-output'>{result.translatedText}</p>
+            </ResultBlock>
+         {/snippet}
+      </OperationOutput>
+   </Panel>
+</Page>
 
 <style lang='scss'>
-   .tab-grid {
-      display: grid;
-      gap: 1rem;
-      grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
-   }
-
-   .panel {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-lg);
-      background: oklch(100% 0 0 / 5%);
-      box-shadow: var(--shadow-md);
-      padding: 1.3rem;
-
-
-   }
-
-   .panel-header {
-      display: flex;
-      gap: 0.9rem;
-      align-items: flex-start;
-
-      :global(svg) {
-         color: var(--accent);
-         flex-shrink: 0;
-         font-size: 1.2rem;
-         margin-top: 0.15rem;
+   .text {
+      &-samples {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-1);
       }
 
-      h2,
-      p {
-         margin: 0;
-      }
+      &-language {
+         display: flex;
+         align-items: baseline;
+         gap: var(--space-2);
+         font-size: var(--font-size-xl);
 
-      p {
-         color: var(--text-muted);
-         margin-top: 0.3rem;
-      }
-   }
-
-   .field {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-
-      label {
-         color: var(--text-muted);
-         font-size: 0.86rem;
-      }
-   }
-
-   textarea {
-      width: 100%;
-      min-height: 10rem;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(9% 0.01 260 / 72%);
-      color: var(--text);
-      padding: 0.85rem 0.95rem;
-      resize: vertical;
-   }
-
-   .lang-selectors {
-      display: flex;
-      align-items: flex-end;
-      gap: 0.75rem;
-
-      .select-field {
-         flex: 1;
-
-         select {
-            width: 100%;
-            border: 1px solid oklch(100% 0 0 / 8%);
-            border-radius: var(--radius-md);
-            background: oklch(9% 0.01 260 / 72%);
-            color: var(--text);
-            padding: 0.65rem 0.85rem;
+         code {
+            color: var(--color-text-muted);
+            font-size: var(--font-size-md);
          }
       }
 
-      .swap-btn {
-         display: inline-flex;
-         align-items: center;
-         justify-content: center;
-         height: 2.6rem;
-         width: 2.6rem;
-         border: 1px solid oklch(100% 0 0 / 8%);
-         border-radius: var(--radius-md);
-         background: oklch(100% 0 0 / 5%);
-         color: var(--text);
-         cursor: pointer;
-         transition: background 0.15s ease;
-
-         &:hover {
-            background: oklch(100% 0 0 / 10%);
-         }
-      }
-   }
-
-   .sample-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.65rem;
-   }
-
-   .sample-btn,
-   .primary {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: 999px;
-      cursor: pointer;
-      padding: 0.7rem 0.95rem;
-      transition: transform 0.2s ease, border-color 0.2s ease;
-   }
-
-   .sample-btn {
-      background: oklch(100% 0 0 / 5%);
-      color: var(--text);
-
-      &:hover {
-         border-color: oklch(100% 0 0 / 18%);
-         transform: translateY(-0.05rem);
-      }
-   }
-
-   .primary {
-      display: inline-flex;
-      width: fit-content;
-      align-items: center;
-      gap: 0.5rem;
-      background: linear-gradient(135deg, var(--accent), oklch(72% 0.2 220));
-      color: white;
-
-      &:disabled {
-         cursor: not-allowed;
-         opacity: 0.6;
-      }
-   }
-
-   .result-card {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(9% 0.01 260 / 72%);
-      padding: 1rem;
-   }
-
-   .result-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.75rem;
-      border-radius: 999px;
-      background: oklch(70% 0.15 150 / 14%);
-      color: var(--success);
-      padding: 0.55rem 0.85rem;
-   }
-
-   .code {
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-   }
-
-   .translated-text {
-      margin-top: 0.75rem;
-      margin-bottom: 0;
-      font-size: 1rem;
-      line-height: 1.5;
-      color: var(--text);
-   }
-
-   .spin {
-      animation: spin 1s linear infinite;
-   }
-
-   @keyframes spin {
-      from {
-         transform: rotate(0deg);
+      &-subheading {
+         color: var(--color-text-muted);
+         font-size: var(--font-size-sm);
+         font-weight: var(--font-weight-medium);
       }
 
-      to {
-         transform: rotate(360deg);
+      &-pair {
+         display: grid;
+         grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+         align-items: end;
+         gap: var(--space-2);
+      }
+
+      &-availability {
+         min-height: 1.25rem;
+      }
+
+      &-output {
+         font-size: var(--font-size-lg);
+         line-height: var(--line-height-prose);
       }
    }
 </style>

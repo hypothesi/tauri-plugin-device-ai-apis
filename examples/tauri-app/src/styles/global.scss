@@ -1,0 +1,83 @@
+@use 'tokens';
+
+* {
+   box-sizing: border-box;
+}
+
+html {
+   background: var(--color-canvas);
+   color: var(--color-text);
+   font-family: var(--font-family-sans);
+   font-size: 100%;
+   -webkit-font-smoothing: antialiased;
+   text-size-adjust: 100%;
+}
+
+body {
+   min-height: 100dvh;
+   margin: 0;
+   font-size: var(--font-size-md);
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+pre,
+figure {
+   margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+   color: inherit;
+   font: inherit;
+}
+
+code,
+pre,
+kbd {
+   font-family: var(--font-family-mono);
+}
+
+img {
+   display: block;
+   max-width: 100%;
+}
+
+:focus-visible {
+   @include focus-ring;
+}
+
+::selection {
+   background: var(--color-accent-subtle);
+}
+
+.sr-only {
+   @include sr-only;
+}
+
+
+.icon {
+   flex: none;
+}
+
+.icon--spin {
+   animation: spin var(--duration-spin) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+   // A slower turn still signals "working" without a fast-moving element.
+   .icon--spin {
+      animation-duration: calc(var(--duration-spin) * 4);
+   }
+}
+
+@keyframes spin {
+   to {
+      transform: rotate(1turn);
+   }
+}

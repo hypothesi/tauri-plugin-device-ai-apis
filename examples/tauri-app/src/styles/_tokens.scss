@@ -1,0 +1,134 @@
+// Theme-independent tokens.
+:root {
+   --font-family-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Roboto, 'Helvetica Neue', sans-serif;
+   --font-family-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+   --font-size-xs: 0.6875rem;
+   --font-size-sm: 0.75rem;
+   --font-size-md: 0.8125rem;
+   --font-size-lg: 0.9375rem;
+   --font-size-xl: 1.125rem;
+   --font-size-2xl: 1.375rem;
+
+   --font-weight-regular: 400;
+   --font-weight-medium: 500;
+   --font-weight-semibold: 600;
+
+   // Long-form output (transcripts, generated text) needs more leading than UI labels.
+   --line-height-prose: 1.5;
+
+   --space-1: 0.25rem;
+   --space-2: 0.5rem;
+   --space-3: 0.75rem;
+   --space-4: 1rem;
+   --space-5: 1.25rem;
+   --space-6: 1.75rem;
+   --space-7: 2.5rem;
+
+   --radius-sm: 0.25rem;
+   --radius-md: 0.375rem;
+   --radius-lg: 0.625rem;
+   --radius-pill: 999px;
+
+   --size-control: 1.875rem;
+   --size-icon-sm: 0.875rem;
+   --size-icon-md: 1rem;
+   --size-sidebar: 13.5rem;
+   --size-content-max: 72rem;
+   --size-column-min: 22rem;
+
+   --focus-ring-width: 2px;
+   --focus-ring-offset: 2px;
+
+   --duration-fast: 120ms;
+   --duration-normal: 200ms;
+   --duration-spin: 800ms;
+   --easing-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+   :root {
+      --duration-fast: 0ms;
+      --duration-normal: 0ms;
+   }
+}
+
+// Color roles. Light is the default and explicit opt-in.
+:root,
+.theme--light {
+   color-scheme: light;
+
+   --color-canvas: #f5f6f8;
+   --color-surface: #ffffff;
+   --color-surface-sunken: #f0f2f5;
+   --color-surface-hover: #eceef2;
+   --color-border: #e1e4e9;
+   --color-border-strong: #c9ced6;
+
+   --color-text: #16181d;
+   --color-text-muted: #596170;
+   --color-text-inverse: #ffffff;
+
+   --color-accent: #2257d6;
+   --color-accent-hover: #1b47b3;
+   --color-accent-subtle: #e8eefc;
+   --color-accent-text: #1d4dbf;
+
+   --color-success: #177a3c;
+   --color-success-subtle: #e5f4ea;
+   --color-warning: #8f5a00;
+   --color-warning-subtle: #fbf0d9;
+   --color-danger: #b42318;
+   --color-danger-subtle: #fbe9e7;
+   --color-neutral-subtle: #eceef2;
+
+   --color-focus-ring: #2257d6;
+   --color-overlay-stroke: #ffd400;
+
+   --shadow-1: 0 1px 2px rgb(16 24 40 / 6%);
+   --shadow-2: 0 4px 16px rgb(16 24 40 / 10%);
+}
+
+@mixin dark-colors {
+   color-scheme: dark;
+
+   --color-canvas: #101113;
+   --color-surface: #18191c;
+   --color-surface-sunken: #131417;
+   --color-surface-hover: #222428;
+   --color-border: #2a2c31;
+   --color-border-strong: #3a3d44;
+
+   --color-text: #e7e9ec;
+   --color-text-muted: #9ba1ab;
+   --color-text-inverse: #0d0e10;
+
+   --color-accent: #6b9bff;
+   --color-accent-hover: #8cb1ff;
+   --color-accent-subtle: #1b2640;
+   --color-accent-text: #8cb1ff;
+
+   --color-success: #5cc98a;
+   --color-success-subtle: #15291d;
+   --color-warning: #e8b04f;
+   --color-warning-subtle: #2e2412;
+   --color-danger: #f2837a;
+   --color-danger-subtle: #361a18;
+   --color-neutral-subtle: #24262b;
+
+   --color-focus-ring: #8cb1ff;
+   --color-overlay-stroke: #ffd400;
+
+   --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
+   --shadow-2: 0 6px 20px rgb(0 0 0 / 45%);
+}
+
+.theme--dark {
+   @include dark-colors;
+}
+
+@media (prefers-color-scheme: dark) {
+   :root:not(.theme--light) {
+      @include dark-colors;
+   }
+}

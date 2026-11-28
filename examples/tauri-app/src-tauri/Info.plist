@@ -6,5 +6,7 @@
     <string>This demo app uses speech recognition to transcribe spoken audio.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>This demo app uses the microphone for speech recognition demonstrations.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>This demo app can take a photo to run text recognition, barcode detection, face detection, or image classification on it.</string>
 </dict>
 </plist>

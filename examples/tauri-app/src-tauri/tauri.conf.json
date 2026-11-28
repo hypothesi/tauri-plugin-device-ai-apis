@@ -1,5 +1,5 @@
 {
-  "productName": "tauri-app",
+  "productName": "Device AI Demo",
   "version": "0.1.0",
   "identifier": "com.hypothesi.device-ai-apis.example",
   "build": {
@@ -12,9 +12,11 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Device AI APIs Demo",
-        "width": 1000,
-        "height": 700,
+        "title": "Device AI Demo",
+        "width": 1100,
+        "height": 760,
+        "minWidth": 360,
+        "minHeight": 480,
         "resizable": true
       }
     ],
@@ -33,11 +35,10 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "infoPlist": "Info.plist"
+      "minimumSystemVersion": "26.0"
     },
     "iOS": {
-      "infoPlist": "Info.plist",
-      "minimumSystemVersion": "26.0"
+      "minimumSystemVersion": "15.0"
     }
   }
 }

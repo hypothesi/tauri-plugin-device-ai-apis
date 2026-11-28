@@ -1,203 +1,192 @@
 <script>
-   import Icon from '@iconify/svelte';
+   import CircleCheck from '@lucide/svelte/icons/circle-check';
+   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
-   let { items, activeTab, onSelect, platformInfo } = $props();
+   import { activityLog } from '../lib/activity-log.svelte.js';
+   import { device } from '../lib/capabilities.svelte.js';
+   import { navItems } from '../lib/demo-config.js';
+   import { status } from '../lib/status.svelte.js';
+
+   /** @type {{ activeTab: string, onNavigate: (tabID: string) => void }} */
+   let { activeTab, onNavigate } = $props();
+
+   const currentTask = $derived(status.tasks[status.tasks.length - 1]),
+         extraTaskCount = $derived(Math.max(status.tasks.length - 1, 0));
 </script>
 
 <aside class='sidebar'>
-   <div class='brand'>
-      <div class='brand-icon'>
-         <Icon icon='lucide:brain-circuit' />
+   <div class='sidebar-inner'>
+      <div class='sidebar-brand'>
+         <p class='sidebar-brandName'>Device AI Demo</p>
+         <p class='sidebar-brandPackage'>tauri-plugin-device-ai-apis</p>
       </div>
-      <div class='brand-copy'>
-         <h1>Device AI</h1>
-         <p>Plugin demo</p>
-      </div>
-   </div>
 
-   <nav class='nav' aria-label='Demo sections'>
-      {#each items as item}
-         <button
-            type='button'
-            class='nav-btn'
-            class:active={activeTab === item.id}
-            aria-current={activeTab === item.id ? 'page' : undefined}
-            onclick={() => {
-               onSelect(item.id);
-            }}
-         >
-            <span class='icon-wrap'>
-               <Icon icon={item.icon} />
-            </span>
-            <span class='label'>{item.label}</span>
+      <nav class='sidebar-nav' aria-label='Demo sections'>
+         {#each navItems as item (item.id)}
+            <button
+               type='button'
+               class={['sidebar-navItem', { 'sidebar-navItem--active': activeTab === item.id }]}
+               aria-current={activeTab === item.id ? 'page' : undefined}
+               data-nav={item.id}
+               onclick={() => {
+                  onNavigate(item.id);
+               }}
+            >
+               <item.icon aria-hidden='true' />
+               <span class='sidebar-navLabel'>{item.label}</span>
+               {#if item.id === 'activity' && activityLog.entries.length}
+                  <span class='sidebar-navCount'>
+                     {activityLog.entries.length}<span class='sr-only'> entries</span>
+                  </span>
+               {/if}
+            </button>
+         {/each}
+      </nav>
 
-            {#if item.badge > 0}
-               <span class='badge'>{item.badge}</span>
+      <div class='sidebar-footer'>
+         <p class='sidebar-status' role='status' data-status={currentTask ? 'busy' : 'idle'}>
+            {#if currentTask}
+               <LoaderCircle class='icon icon--spin' aria-hidden='true' />
+               <span class='sidebar-statusText'>
+                  <code>{currentTask.label}</code>
+                  {#if extraTaskCount}
+                     <span>+{extraTaskCount} more</span>
+                  {/if}
+               </span>
+            {:else}
+               <CircleCheck class='icon sidebar-idleIcon' aria-hidden='true' />
+               <span class='sidebar-statusText'>Idle</span>
             {/if}
-         </button>
-      {/each}
-   </nav>
-
-   <div class='footer'>
-      <div class='platform-pill' class:tauri={platformInfo.isTauri}>
-         <Icon icon={platformInfo.isTauri ? 'lucide:terminal-square' : 'lucide:globe'} />
-         <span>{platformInfo.isTauri ? 'Running in Tauri' : 'Running on the web'}</span>
+         </p>
+         <p class='sidebar-runtime'>
+            {device.platform.isTauri ? 'Tauri runtime, native plugin' : 'Browser, web API fallbacks'}
+         </p>
       </div>
    </div>
+
+   <p class='sr-only' aria-live='polite'>{status.announcement}</p>
 </aside>
 
 <style lang='scss'>
    .sidebar {
-      display: flex;
-      height: 100vh;
-      flex-direction: column;
-      gap: 1.5rem;
-      border-inline-end: 1px solid var(--border);
-      background: oklch(13% 0.02 260 / 72%);
-      backdrop-filter: blur(22px);
-      padding: 1.5rem 1rem 1rem;
-      position: sticky;
-      top: 0;
-   }
+      flex: 1 1 var(--size-sidebar);
+      border-inline-end: 1px solid var(--color-border);
+      border-block-end: 1px solid var(--color-border);
+      background: var(--color-surface);
 
-   .brand {
-      display: flex;
-      align-items: center;
-      gap: 0.9rem;
-      padding-inline: 0.5rem;
-   }
-
-   .brand-icon {
-      display: grid;
-      width: 2.75rem;
-      height: 2.75rem;
-      place-items: center;
-      border-radius: 1rem;
-      background: linear-gradient(135deg, var(--accent), oklch(72% 0.2 220));
-      box-shadow: var(--shadow-md);
-      color: white;
-      font-size: 1.35rem;
-   }
-
-   .brand-copy {
-      h1,
-      p {
-         margin: 0;
+      &-inner {
+         position: sticky;
+         top: 0;
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-4);
+         max-height: 100dvh;
+         padding: var(--space-4) var(--space-3);
       }
 
-      h1 {
-         font-size: 1rem;
-         font-weight: 700;
-         letter-spacing: -0.03em;
+      &-brand {
+         display: flex;
+         flex-direction: column;
+         gap: 0.125rem;
+         padding-inline: var(--space-2);
       }
 
-      p {
-         color: var(--text-muted);
-         font-size: 0.82rem;
-      }
-   }
-
-   .nav {
-      display: flex;
-      flex: 1;
-      flex-direction: column;
-      gap: 0.4rem;
-   }
-
-   .nav-btn {
-      display: flex;
-      width: 100%;
-      align-items: center;
-      gap: 0.85rem;
-      border: 1px solid transparent;
-      border-radius: var(--radius-md);
-      background: transparent;
-      color: var(--text-muted);
-      cursor: pointer;
-      padding: 0.8rem 0.9rem;
-      text-align: start;
-      transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease,
-         transform 0.2s ease;
-
-      &:hover {
-         transform: translateX(0.1rem);
-         border-color: oklch(100% 0 0 / 8%);
-         background: oklch(100% 0 0 / 4%);
-         color: var(--text);
+      &-brandName {
+         font-size: var(--font-size-lg);
+         font-weight: var(--font-weight-semibold);
       }
 
-      &.active {
-         border-color: oklch(100% 0 0 / 8%);
-         background: linear-gradient(135deg, var(--accent-low), oklch(72% 0.2 220 / 8%));
-         color: var(--text);
-      }
-   }
-
-   .icon-wrap {
-      display: grid;
-      width: 2rem;
-      height: 2rem;
-      place-items: center;
-      border-radius: 0.8rem;
-      background: oklch(100% 0 0 / 4%);
-      font-size: 1rem;
-   }
-
-   .label {
-      flex: 1;
-      font-weight: 500;
-   }
-
-   .badge {
-      min-width: 1.6rem;
-      border-radius: 999px;
-      background: var(--accent);
-      color: white;
-      font-size: 0.75rem;
-      font-weight: 700;
-      padding: 0.15rem 0.45rem;
-      text-align: center;
-   }
-
-   .footer {
-      padding-inline: 0.4rem;
-   }
-
-   .platform-pill {
-      display: inline-flex;
-      width: 100%;
-      align-items: center;
-      gap: 0.65rem;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(100% 0 0 / 4%);
-      color: var(--text-muted);
-      font-size: 0.82rem;
-      padding: 0.8rem 0.9rem;
-
-      &.tauri {
-         color: var(--success);
-      }
-   }
-
-   @media (max-width: 980px) {
-      .sidebar {
-         height: auto;
-         gap: 1rem;
-         border-inline-end: none;
-         border-bottom: 1px solid var(--border);
-         padding: 1rem;
+      &-brandPackage {
+         color: var(--color-text-muted);
+         font-family: var(--font-family-mono);
+         font-size: var(--font-size-xs);
       }
 
-      .nav {
-         overflow-x: auto;
-         flex-direction: row;
-         padding-bottom: 0.25rem;
+      &-nav {
+         display: flex;
+         flex-wrap: wrap;
+         gap: 0.125rem;
       }
 
-      .nav-btn {
-         min-width: max-content;
-         white-space: nowrap;
+      &-navItem {
+         display: flex;
+         flex: 1 1 9rem;
+         align-items: center;
+         gap: var(--space-2);
+         min-height: var(--size-control);
+         padding: 0 var(--space-2);
+         border: 0;
+         border-radius: var(--radius-md);
+         background: transparent;
+         color: var(--color-text-muted);
+         font-weight: var(--font-weight-medium);
+         text-align: start;
+         cursor: pointer;
+         user-select: none;
+
+         @include hover {
+            background: var(--color-surface-hover);
+            color: var(--color-text);
+         }
+
+         &--active {
+            background: var(--color-accent-subtle);
+            color: var(--color-accent-text);
+
+            @include hover {
+               background: var(--color-accent-subtle);
+               color: var(--color-accent-text);
+            }
+         }
+      }
+
+      &-navLabel {
+         flex: 1;
+      }
+
+      &-navCount {
+         padding: 0 var(--space-2);
+         border-radius: var(--radius-pill);
+         background: var(--color-neutral-subtle);
+         color: var(--color-text-muted);
+         font-size: var(--font-size-xs);
+         font-variant-numeric: tabular-nums;
+      }
+
+      &-footer {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-1);
+         padding: var(--space-3) var(--space-2) 0;
+         margin-top: auto;
+         border-top: 1px solid var(--color-border);
+         font-size: var(--font-size-sm);
+      }
+
+      &-status {
+         display: flex;
+         align-items: center;
+         gap: var(--space-2);
+
+         &[data-status='busy'] {
+            color: var(--color-accent-text);
+         }
+
+         :global(.sidebar-idleIcon) {
+            color: var(--color-success);
+         }
+      }
+
+      &-statusText {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-1);
+         min-width: 0;
+         overflow-wrap: anywhere;
+      }
+
+      &-runtime {
+         color: var(--color-text-muted);
       }
    }
 </style>

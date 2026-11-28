@@ -1,0 +1,33 @@
+// Injected into every component style block by vite.config.js.
+
+@mixin hover {
+   @media (hover: hover) {
+      &:hover {
+         @content;
+      }
+   }
+}
+
+@mixin focus-ring {
+   outline: var(--focus-ring-width) solid var(--color-focus-ring);
+   outline-offset: var(--focus-ring-offset);
+}
+
+@mixin control-surface {
+   border: 1px solid var(--color-border-strong);
+   border-radius: var(--radius-md);
+   background: var(--color-surface);
+   color: var(--color-text);
+   font-size: var(--font-size-md);
+}
+
+@mixin sr-only {
+   position: absolute;
+   overflow: hidden;
+   width: 1px;
+   height: 1px;
+   padding: 0;
+   margin: -1px;
+   white-space: nowrap;
+   clip-path: inset(50%);
+}

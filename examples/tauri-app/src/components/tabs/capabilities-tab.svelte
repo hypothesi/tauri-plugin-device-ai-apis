@@ -1,272 +1,260 @@
 <script>
-   import Icon from '@iconify/svelte';
+   import CircleCheck from '@lucide/svelte/icons/circle-check';
+   import CircleMinus from '@lucide/svelte/icons/circle-minus';
+   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 
-   import { capabilityItems } from '../../demo-config.js';
+   import Button from '../ui/button.svelte';
+   import InlineError from '../ui/inline-error.svelte';
+   import Page from '../ui/page.svelte';
+   import Panel from '../ui/panel.svelte';
+   import StatusBadge from '../ui/status-badge.svelte';
+   import { device, loadCapabilities } from '../../lib/capabilities.svelte.js';
+   import { features, navItems } from '../../lib/demo-config.js';
 
-   let { platformInfo, capabilities } = $props();
+   /** @type {{ onNavigate: (tabID: string) => void }} */
+   let { onNavigate } = $props();
 
-   function formatLanguages(languages = []) {
-      if (languages.length <= 3) {
-         return languages.join(', ');
-      }
+   const groups = navItems
+      .map((item) => {
+         return {
+            tab: item.id,
+            label: item.label,
+            features: features.filter((feature) => {
+               return feature.tab === item.id;
+            }),
+         };
+      })
+      .filter((group) => {
+         return group.features.length > 0;
+      });
 
-      return `${languages.slice(0, 3).join(', ')} +${languages.length - 3}`;
+   const availableCount = $derived(
+      features.filter((feature) => {
+         return device.capabilities?.[feature.key]?.available;
+      }).length,
+   );
+
+   const webFallbacks = $derived([
+      { label: 'Web Speech recognition', isAvailable: device.platform.hasWebSpeechRecognition },
+      { label: 'Web Speech synthesis', isAvailable: device.platform.hasWebSpeechSynthesis },
+      { label: 'BarcodeDetector', isAvailable: device.platform.hasBarcodeDetection },
+   ]);
+
+   /** @param {string[]} languages */
+   function summarizeLanguages(languages) {
+      return languages.length === 1 ? '1 language' : `${languages.length} languages`;
    }
 </script>
 
-<div class='tab'>
-   <section class='section'>
-      <div class='section-copy'>
-         <h2>Platform support</h2>
-         <p>Host environment and related browser APIs available to the demo.</p>
-      </div>
+<Page
+   title='Capabilities'
+   description='What the plugin reports for this device. Each feature links to the tab that demonstrates it.'
+>
+   {#snippet actions()}
+      <Button
+         icon={RefreshCw}
+         label='Refresh'
+         pendingLabel='Refreshing'
+         isPending={device.isLoading}
+         onclick={loadCapabilities}
+      />
+   {/snippet}
 
-      <div class='stats-grid'>
-         <article class='stat-card'>
-            <span class='eyebrow'>Environment</span>
-            <strong>{platformInfo.isTauri ? 'Tauri v2 runtime' : 'Web browser'}</strong>
-         </article>
+   <Panel title='This device' api='getCapabilities' class='capabilities-summary'>
+      {#if device.error}
+         <InlineError error={device.error} />
+      {:else}
+         <dl class='capabilities-facts'>
+            <div class='capabilities-fact'>
+               <dt>Features available</dt>
+               <dd class='capabilities-count' data-testid='capability-count'>
+                  {#if device.capabilities}
+                     <span class='capabilities-countValue'>{availableCount}</span>
+                     <span class='capabilities-countTotal'>of {features.length}</span>
+                  {:else}
+                     <span class='capabilities-countTotal'>Loading</span>
+                  {/if}
+               </dd>
+            </div>
+            <div class='capabilities-fact'>
+               <dt>Runtime</dt>
+               <dd>{device.platform.isTauri ? 'Tauri, native plugin commands' : 'Browser, web API fallbacks only'}</dd>
+            </div>
+            {#if !device.platform.isTauri}
+               <div class='capabilities-fact'>
+                  <dt>Web APIs</dt>
+                  <dd class='capabilities-webApis'>
+                     {#each webFallbacks as fallback (fallback.label)}
+                        <StatusBadge
+                           tone={fallback.isAvailable ? 'success' : 'neutral'}
+                           label={fallback.label}
+                        />
+                     {/each}
+                  </dd>
+               </div>
+            {/if}
+         </dl>
+      {/if}
+   </Panel>
 
-         <article class='stat-card' class:supported={platformInfo.hasWebSpeech}>
-            <span class='eyebrow'>Web Speech API</span>
-            <strong>{platformInfo.hasWebSpeech ? 'Available' : 'Unavailable'}</strong>
-         </article>
+   {#each groups as group (group.tab)}
+      <Panel title={group.label}>
+         {#snippet actions()}
+            <Button
+               size='sm'
+               variant='ghost'
+               label='Open'
+               aria-label={`Open the ${group.label} tab`}
+               onclick={() => {
+                  onNavigate(group.tab);
+               }}
+            />
+         {/snippet}
 
-         <article class='stat-card' class:supported={platformInfo.hasWebSynthesis}>
-            <span class='eyebrow'>Speech synthesis</span>
-            <strong>{platformInfo.hasWebSynthesis ? 'Available' : 'Unavailable'}</strong>
-         </article>
-
-         <article class='stat-card' class:supported={platformInfo.hasWebBarcode}>
-            <span class='eyebrow'>Barcode detector</span>
-            <strong>{platformInfo.hasWebBarcode ? 'Available' : 'Unavailable'}</strong>
-         </article>
-      </div>
-   </section>
-
-   <section class='section'>
-      <div class='section-copy'>
-         <h2>Device capabilities</h2>
-         <p>Feature availability reported by the plugin on the current hardware.</p>
-      </div>
-
-      {#if capabilities}
-         <div class='capability-grid'>
-            {#each capabilityItems as capability}
-               {@const feature = capabilities[capability.key]}
-
-               <article class='capability-card' class:available={feature?.available}>
-                  <div class='capability-header'>
-                     <div class='icon-wrap'>
-                        <Icon icon={capability.icon} />
-                     </div>
-                     <div class='status-pill' class:available={feature?.available}>
-                        {feature?.available ? 'Supported' : 'Unavailable'}
-                     </div>
+         <ul class='capabilities-list'>
+            {#each group.features as feature (feature.key)}
+               {@const status = device.capabilities?.[feature.key]}
+               <li class='capabilities-item' data-feature={feature.key} data-available={status?.available ?? 'unknown'}>
+                  <feature.icon class='icon capabilities-itemIcon' aria-hidden='true' />
+                  <div class='capabilities-itemText'>
+                     <span class='capabilities-itemLabel'>{feature.label}</span>
+                     <code class='capabilities-itemKey'>{feature.key}</code>
                   </div>
-
-                  <h3>{capability.label}</h3>
-
-                  <div class='meta'>
-                     {#if feature?.available}
-                        <span class='meta-pill'>
-                           <Icon icon={feature.onDevice ? 'lucide:shield-check' : 'lucide:cloud'} />
-                           {feature.onDevice ? 'On-device' : 'Cloud backed'}
-                        </span>
-
-                        {#if feature.requiresPermission}
-                           <span class='meta-pill warning'>
-                              <Icon icon='lucide:lock-keyhole' />
-                              Permission required
-                           </span>
+                  <div class='capabilities-itemTags'>
+                     {#if status?.available}
+                        {#if !status.onDevice}
+                           <StatusBadge tone='warning' label='Cloud' />
                         {/if}
-
-                        {#if feature.supportedLanguages?.length}
-                           <p class='detail'>
-                              Supports {formatLanguages(feature.supportedLanguages)}.
-                           </p>
+                        {#if status.requiresPermission}
+                           <StatusBadge tone='info' label='Needs permission' />
                         {/if}
-                     {:else}
-                        <p class='detail'>This feature is not available in the current environment.</p>
+                        {#if status.supportedLanguages?.length}
+                           <StatusBadge label={summarizeLanguages(status.supportedLanguages)} />
+                        {/if}
+                     {/if}
+                     {#if status}
+                        <StatusBadge
+                           tone={status.available ? 'success' : 'neutral'}
+                           icon={status.available ? CircleCheck : CircleMinus}
+                           label={status.available ? 'Available' : 'Unavailable'}
+                        />
                      {/if}
                   </div>
-               </article>
+               </li>
             {/each}
-         </div>
-      {:else}
-         <div class='skeleton-grid'>
-            {#each capabilityItems as capability}
-               <div class='skeleton-card' aria-hidden='true'></div>
-            {/each}
-         </div>
-      {/if}
-   </section>
-</div>
+         </ul>
+      </Panel>
+   {/each}
+</Page>
 
 <style lang='scss'>
-   .tab {
-      display: flex;
-      flex-direction: column;
-      gap: 2rem;
-   }
-
-   .section {
-      display: flex;
-      flex-direction: column;
-      gap: 1.25rem;
-   }
-
-   .section-copy {
-      h2,
-      p {
+   .capabilities {
+      &-facts {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-4) var(--space-7);
          margin: 0;
       }
 
-      h2 {
-         font-size: 1.25rem;
-         letter-spacing: -0.03em;
+      &-fact {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-1);
+
+         dt {
+            color: var(--color-text-muted);
+            font-size: var(--font-size-sm);
+         }
+
+         dd {
+            margin: 0;
+            font-weight: var(--font-weight-medium);
+         }
       }
 
-      p {
-         color: var(--text-muted);
-         margin-top: 0.35rem;
-      }
-   }
-
-   .stats-grid,
-   .capability-grid,
-   .skeleton-grid {
-      display: grid;
-      gap: 1rem;
-      grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-   }
-
-   .stat-card,
-   .capability-card,
-   .skeleton-card {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-lg);
-      background: oklch(100% 0 0 / 5%);
-      box-shadow: var(--shadow-md);
-      padding: 1.2rem;
-   }
-
-   .stat-card {
-      display: flex;
-      flex-direction: column;
-      gap: 0.45rem;
-
-      &.supported strong {
-         color: var(--success);
-      }
-   }
-
-   .eyebrow {
-      color: var(--text-muted);
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-   }
-
-   .capability-card {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-
-      &.available {
-         border-color: oklch(72% 0.2 220 / 28%);
-         background: linear-gradient(135deg, var(--accent-low), oklch(72% 0.2 220 / 7%));
+      &-count {
+         display: flex;
+         align-items: baseline;
+         gap: var(--space-1);
       }
 
-      h3,
-      p {
-         margin: 0;
+      &-countValue {
+         font-size: var(--font-size-2xl);
+         font-weight: var(--font-weight-semibold);
+         font-variant-numeric: tabular-nums;
+         line-height: 1;
       }
-   }
 
-   .capability-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-   }
+      &-countTotal {
+         color: var(--color-text-muted);
+         font-size: var(--font-size-lg);
+         font-weight: var(--font-weight-regular);
+      }
 
-   .icon-wrap {
-      display: grid;
-      width: 2.5rem;
-      height: 2.5rem;
-      place-items: center;
-      border-radius: 1rem;
-      background: oklch(100% 0 0 / 6%);
-      color: var(--accent);
-      font-size: 1.15rem;
-   }
+      &-webApis {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-1);
+      }
 
-   .status-pill,
-   .meta-pill {
-      display: inline-flex;
-      width: fit-content;
-      align-items: center;
-      gap: 0.35rem;
-      border-radius: 999px;
-      padding: 0.35rem 0.65rem;
-      font-size: 0.8rem;
-      font-weight: 600;
-   }
+      &-list {
+         display: flex;
+         flex-direction: column;
+         padding: 0;
+         margin: calc(var(--space-2) * -1) 0;
+         list-style: none;
+      }
 
-   .status-pill {
-      background: oklch(100% 0 0 / 6%);
-      color: var(--text-muted);
+      &-item {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-2) var(--space-3);
+         min-height: calc(var(--size-control) + var(--space-2));
+         padding: var(--space-2) 0;
 
-      &.available {
-         background: oklch(70% 0.15 150 / 16%);
-         color: var(--success);
+         & + & {
+            border-top: 1px solid var(--color-border);
+         }
+
+         &[data-available='false'] {
+            color: var(--color-text-muted);
+         }
+
+         :global(.capabilities-itemIcon) {
+            color: var(--color-text-muted);
+         }
+      }
+
+      &-itemText {
+         display: flex;
+         flex: 1 1 8rem;
+         flex-direction: column;
+         min-width: 0;
+      }
+
+      &-itemLabel {
+         font-weight: var(--font-weight-medium);
+      }
+
+      &-itemKey {
+         color: var(--color-text-muted);
+         font-size: var(--font-size-xs);
+      }
+
+      // Badges stay right-aligned on the label's line and wrap among themselves first;
+      // the whole group drops below the label only when the row is too narrow.
+      &-itemTags {
+         display: flex;
+         flex: 0 1 auto;
+         flex-wrap: wrap;
+         justify-content: flex-end;
+         gap: var(--space-1);
+         margin-inline-start: auto;
       }
    }
 
-   .meta {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.55rem;
-      align-items: flex-start;
-   }
-
-   .meta-pill {
-      background: oklch(100% 0 0 / 6%);
-      color: var(--text);
-
-      &.warning {
-         background: oklch(80% 0.16 90 / 14%);
-         color: var(--warning);
-      }
-   }
-
-   .detail {
-      width: 100%;
-      color: var(--text-muted);
-      line-height: 1.5;
-   }
-
-   .skeleton-card {
-      min-height: 12rem;
-      background:
-         linear-gradient(
-            90deg,
-            oklch(100% 0 0 / 4%) 0%,
-            oklch(100% 0 0 / 8%) 50%,
-            oklch(100% 0 0 / 4%) 100%
-         );
-      background-size: 200% 100%;
-      animation: shimmer 1.4s linear infinite;
-   }
-
-   @keyframes shimmer {
-      from {
-         background-position: 200% 0;
-      }
-
-      to {
-         background-position: -200% 0;
-      }
+   :global(.capabilities-summary) {
+      grid-column: 1 / -1;
    }
 </style>

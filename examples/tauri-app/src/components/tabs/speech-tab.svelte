@@ -1,330 +1,376 @@
 <script>
-   import Icon from '@iconify/svelte';
+   import { speech } from '@hypothesi/tauri-plugin-device-ai-apis';
+   import Mic from '@lucide/svelte/icons/mic';
+   import Play from '@lucide/svelte/icons/play';
+   import Radio from '@lucide/svelte/icons/radio';
+   import Square from '@lucide/svelte/icons/square';
+   import Volume2 from '@lucide/svelte/icons/volume-2';
+   import { onDestroy, onMount } from 'svelte';
 
-   import { recognitionLanguages } from '../../demo-config.js';
+   import Button from '../ui/button.svelte';
+   import Disclosure from '../ui/disclosure.svelte';
+   import EmptyState from '../ui/empty-state.svelte';
+   import InlineError from '../ui/inline-error.svelte';
+   import OperationOutput from '../ui/operation-output.svelte';
+   import Page from '../ui/page.svelte';
+   import Panel from '../ui/panel.svelte';
+   import RangeField from '../ui/range-field.svelte';
+   import ResultBlock from '../ui/result-block.svelte';
+   import SelectField from '../ui/select-field.svelte';
+   import TextField from '../ui/text-field.svelte';
+   import { log } from '../../lib/activity-log.svelte.js';
+   import { listFeatureKeys, recognitionLanguages } from '../../lib/demo-config.js';
+   import { describeError } from '../../lib/errors.js';
+   import { formatDuration, formatPercent } from '../../lib/format.js';
+   import { Operation } from '../../lib/Operation.svelte.js';
+   import { announce, beginTask } from '../../lib/status.svelte.js';
 
-   let {
-      recognitionLanguage = $bindable(),
-      ttsText = $bindable(),
-      selectedVoice = $bindable(),
-      ttsRate = $bindable(),
-      ttsPitch = $bindable(),
-      voices,
-      isRecognizing,
-      recognitionResult,
-      streamingSessionId,
-      isSpeaking,
-      startRecognition,
-      startStreamingRecognition,
-      stopStreamingRecognition,
-      synthesizeSpeech,
-      loadVoices,
-   } = $props();
+   /** @typedef {import('@hypothesi/tauri-plugin-device-ai-apis').RecognitionResult} RecognitionResult */
+
+   const recognizeOnce = new Operation('speech.recognize'),
+         stopSession = new Operation('speech.stopRecognition'),
+         voices = new Operation('speech.getVoices'),
+         synthesize = new Operation('speech.synthesize');
+
+   let language = $state('en-US'),
+       /** @type {'oneShot' | 'session' | null} */
+       lastSource = $state(null);
+
+   const session = $state({
+      /** @type {'idle' | 'starting' | 'listening' | 'stopping'} */
+      phase: 'idle',
+      /** @type {string | null} */
+      id: null,
+      transcript: '',
+      isFinal: false,
+      /** @type {import('../../lib/errors.js').DescribedError | null} */
+      error: null,
+   });
+
+   let ttsText = $state('On-device speech synthesis, rendered by the operating system.'),
+       voiceID = $state(''),
+       rate = $state(1),
+       pitch = $state(1),
+       volume = $state(1),
+       spokenText = $state('');
+
+   /** @type {(() => void) | null} */
+   let endListeningTask = null;
+
+   const isSessionActive = $derived(session.phase !== 'idle'),
+         lastResult = $derived(lastSource === 'session' ? stopSession : recognizeOnce),
+         voiceGroups = $derived(groupVoicesByLanguage(voices.result ?? []));
+
+   /** @param {import('@hypothesi/tauri-plugin-device-ai-apis').Voice[]} list */
+   function groupVoicesByLanguage(list) {
+      /** @type {Map<string, typeof list>} */
+      const byLanguage = list.reduce((memo, voice) => {
+         return memo.set(voice.language, [ ...(memo.get(voice.language) ?? []), voice ]);
+      }, new Map());
+
+      return [ ...byLanguage.entries() ]
+         .sort(([ a ], [ b ]) => {
+            return a.localeCompare(b);
+         })
+         .map(([ code, items ]) => {
+            return {
+               label: code,
+               options: items.map((voice) => {
+                  return { value: voice.id, label: voice.isDefault ? `${voice.name} (default)` : voice.name };
+               }),
+            };
+         });
+   }
+
+   /** @param {RecognitionResult} result */
+   function summarizeTranscript(result) {
+      return result.text ? `"${result.text}"` : 'no text';
+   }
+
+   function listenOnce() {
+      lastSource = 'oneShot';
+      recognizeOnce.run(
+         () => {
+            return speech.recognize({ language });
+         },
+         { summarize: summarizeTranscript },
+      );
+   }
+
+   /** @param {import('@hypothesi/tauri-plugin-device-ai-apis').SpeechTranscriptEvent} event */
+   function handleTranscript(event) {
+      if (session.phase !== 'starting' && session.phase !== 'listening') {
+         return;
+      }
+
+      session.transcript = event.text;
+      session.isFinal = event.isFinal;
+   }
+
+   async function startSession() {
+      // The phase changes before the first await, so a second click cannot open a
+      // second native session that nothing could stop.
+      if (session.phase !== 'idle' || recognizeOnce.isPending) {
+         return;
+      }
+
+      session.phase = 'starting';
+      session.error = null;
+      session.transcript = '';
+      session.isFinal = false;
+      lastSource = 'session';
+      stopSession.reset();
+      endListeningTask = beginTask('speech.startRecognition() - microphone open');
+
+      try {
+         session.id = await speech.startRecognition(
+            { language, continuous: true, interimResults: true },
+            handleTranscript,
+         );
+         session.phase = 'listening';
+         log(`speech.startRecognition(): session ${session.id} started`, 'success');
+         announce('Listening. Live transcript updates below.');
+      } catch (error) {
+         session.error = describeError(error);
+         session.phase = 'idle';
+         log(`speech.startRecognition(): ${session.error.title}. ${session.error.message}`, 'error');
+         endListeningTask?.();
+         endListeningTask = null;
+      }
+   }
+
+   async function stopSessionAndCollect() {
+      if (session.phase !== 'listening' || !session.id) {
+         return;
+      }
+
+      const id = session.id;
+
+      session.phase = 'stopping';
+      await stopSession.run(
+         () => {
+            return speech.stopRecognition(id);
+         },
+         { summarize: summarizeTranscript },
+      );
+      session.phase = 'idle';
+      session.id = null;
+      endListeningTask?.();
+      endListeningTask = null;
+   }
+
+   function speak() {
+      spokenText = ttsText;
+      synthesize.run(
+         () => {
+            return speech.synthesize(ttsText, { voice: voiceID || undefined, rate, pitch, volume });
+         },
+         {
+            summarize: () => {
+               return `spoke ${ttsText.length} characters`;
+            },
+         },
+      );
+   }
+
+   /** @param {number} value */
+   function formatMultiplier(value) {
+      return `${value.toFixed(1)}x`;
+   }
+
+   onMount(() => {
+      voices.run(
+         () => {
+            return speech.getVoices();
+         },
+         {
+            summarize: (list) => {
+               return `${list.length} voices`;
+            },
+         },
+      );
+   });
+
+   onDestroy(() => {
+      if (session.id) {
+         speech.stopRecognition(session.id).catch(() => {});
+      }
+
+      endListeningTask?.();
+   });
 </script>
 
-<div class='tab-grid'>
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:mic' />
-         <div>
-            <h2>Speech recognition</h2>
-            <p>Capture speech as a single result or keep a live streaming session open.</p>
-         </div>
-      </div>
+<Page
+   title='Speech'
+   description='Speech-to-text from the microphone, as a single utterance or a live session, and text-to-speech with system voices.'
+   featureKeys={listFeatureKeys('speech')}
+>
+   <Panel
+      title='Speech recognition'
+      api={[ 'speech.recognize', 'speech.startRecognition', 'speech.stopRecognition' ]}
+      description='Listen once returns when you stop talking. A live session streams partial transcripts until you stop it.'
+   >
+      <SelectField label='Language' bind:value={language} options={recognitionLanguages} disabled={isSessionActive || recognizeOnce.isPending} />
 
-      <div class='field'>
-         <label for='recognition-language'>Recognition language</label>
-         <select id='recognition-language' bind:value={recognitionLanguage}>
-            {#each recognitionLanguages as language}
-               <option value={language.value}>{language.label}</option>
-            {/each}
-         </select>
-      </div>
-
-      <div class='actions-row'>
-         <button type='button' class='primary' disabled={isRecognizing} onclick={startRecognition}>
-            <span class:spin={isRecognizing}>
-               <Icon icon={isRecognizing ? 'lucide:loader-2' : 'lucide:play'} />
-            </span>
-            {isRecognizing ? 'Listening...' : 'One-shot recognition'}
-         </button>
-
-         {#if !streamingSessionId}
-            <button type='button' onclick={startStreamingRecognition}>
-               <Icon icon='lucide:radio' />
-               Start streaming
-            </button>
+      <div class='speech-actions'>
+         <Button
+            variant='primary'
+            icon={Mic}
+            label='Listen once'
+            pendingLabel='Listening'
+            isPending={recognizeOnce.isPending}
+            disabled={isSessionActive}
+            data-action='recognize-once'
+            onclick={listenOnce}
+         />
+         {#if session.phase === 'listening' || session.phase === 'stopping'}
+            <Button
+               variant='danger'
+               icon={Square}
+               label='Stop session'
+               pendingLabel='Stopping'
+               isPending={session.phase === 'stopping'}
+               data-action='stop-session'
+               onclick={stopSessionAndCollect}
+            />
          {:else}
-            <button type='button' class='danger' onclick={stopStreamingRecognition}>
-               <Icon icon='lucide:square' />
-               Stop streaming
-            </button>
+            <Button
+               icon={Radio}
+               label='Start live session'
+               pendingLabel='Starting'
+               isPending={session.phase === 'starting'}
+               disabled={recognizeOnce.isPending}
+               data-action='start-session'
+               onclick={startSession}
+            />
          {/if}
       </div>
 
-      {#if recognitionResult}
-         <div class='result-card'>
-            <div class='result-header'>
-               <h3>Transcript</h3>
-               <span>{recognitionResult.isFinal ? 'Final result' : 'Interim result'}</span>
-            </div>
-
-            <p class='transcript'>"{recognitionResult.text}"</p>
-
-            <div class='result-meta'>
-               <span>Confidence: {(recognitionResult.confidence * 100).toFixed(1)}%</span>
-               {#if recognitionResult.alternatives?.length > 1}
-                  <span>{recognitionResult.alternatives.length} alternatives returned</span>
-               {/if}
-            </div>
-         </div>
-      {/if}
-   </section>
-
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:volume-2' />
-         <div>
-            <h2>Text to speech</h2>
-            <p>Preview the available voice set and synthesize speech directly on the device.</p>
-         </div>
-      </div>
-
-      <div class='field'>
-         <label for='tts-text'>Text to speak</label>
-         <textarea id='tts-text' bind:value={ttsText} rows='4'></textarea>
-      </div>
-
-      <div class='field'>
-         <label for='tts-voice'>Voice</label>
-         <select id='tts-voice' bind:value={selectedVoice}>
-            <option value=''>Default voice</option>
-
-            {#each voices as voice}
-               <option value={voice.id}>
-                  {voice.name} ({voice.language}) {voice.isDefault ? '★' : ''}
-               </option>
-            {/each}
-         </select>
-      </div>
-
-      <div class='slider-grid'>
-         <div class='field'>
-            <label for='tts-rate'>Rate: {ttsRate.toFixed(1)}x</label>
-            <input id='tts-rate' type='range' bind:value={ttsRate} min='0.5' max='2' step='0.1' />
-         </div>
-
-         <div class='field'>
-            <label for='tts-pitch'>Pitch: {ttsPitch.toFixed(1)}x</label>
-            <input id='tts-pitch' type='range' bind:value={ttsPitch} min='0.5' max='2' step='0.1' />
-         </div>
-      </div>
-
-      <div class='actions-row'>
-         <button
-            type='button'
-            class='primary'
-            disabled={isSpeaking || !ttsText.trim()}
-            onclick={synthesizeSpeech}
+      {#if session.error}
+         <InlineError error={session.error} />
+      {:else if session.phase === 'starting' || session.phase === 'listening'}
+         <ResultBlock
+            title='Live transcript'
+            meta={[ session.id && `session ${session.id.slice(0, 8)}`, session.isFinal ? 'final' : 'partial' ]}
+            isBusy
          >
-            <span class:spin={isSpeaking}>
-               <Icon icon={isSpeaking ? 'lucide:loader-2' : 'lucide:play'} />
-            </span>
-            {isSpeaking ? 'Speaking...' : 'Speak'}
-         </button>
+            <p class='speech-transcript' class:speech-transcript--partial={!session.isFinal} aria-live='polite'>
+               {session.transcript || 'Speak now. Partial results appear here as they arrive.'}
+            </p>
+         </ResultBlock>
+      {:else}
+         <OperationOutput operation={lastResult} emptyIcon={Mic} emptyMessage='Choose Listen once or start a live session, then speak.'>
+            {#snippet children(/** @type {RecognitionResult} */ result)}
+               <ResultBlock
+                  title='Transcript'
+                  meta={[
+                     typeof result.confidence === 'number' && `confidence ${formatPercent(result.confidence)}`,
+                     lastResult.durationMs !== null && formatDuration(lastResult.durationMs),
+                  ]}
+                  copyText={result.text}
+                  raw={result}
+                  data-testid='speech-result'
+               >
+                  <p class='speech-transcript'>{result.text || '(No speech recognized)'}</p>
+                  {#if result.alternatives.length > 1}
+                     <ol class='speech-alternatives'>
+                        {#each result.alternatives.slice(1) as alternative, index (index)}
+                           <li>
+                              <span>{alternative.text}</span>
+                              {#if typeof alternative.confidence === 'number'}
+                                 <span class='speech-alternativeScore'>{formatPercent(alternative.confidence)}</span>
+                              {/if}
+                           </li>
+                        {/each}
+                     </ol>
+                  {/if}
+               </ResultBlock>
+            {/snippet}
+         </OperationOutput>
+      {/if}
+   </Panel>
 
-         <button type='button' onclick={loadVoices}>
-            <Icon icon='lucide:refresh-ccw' />
-            Refresh voices
-         </button>
+   <Panel title='Speech synthesis' api={[ 'speech.synthesize', 'speech.getVoices' ]} description='Speak text with any installed system voice.'>
+      <TextField label='Text' bind:value={ttsText} multiline rows={3} disabled={synthesize.isPending} />
+
+      {#if voices.error}
+         <InlineError error={voices.error} />
+      {:else}
+         <SelectField
+            label='Voice'
+            bind:value={voiceID}
+            options={[ { value: '', label: 'System default' } ]}
+            groups={voiceGroups}
+            hint={voices.result ? `${voices.result.length} voices installed` : 'Loading voices'}
+            disabled={synthesize.isPending}
+         />
+      {/if}
+
+      <Disclosure summary='Rate, pitch and volume'>
+         <RangeField label='Rate' bind:value={rate} min={0.5} max={2} step={0.1} format={formatMultiplier} />
+         <RangeField label='Pitch' bind:value={pitch} min={0.5} max={2} step={0.1} format={formatMultiplier} />
+         <RangeField label='Volume' bind:value={volume} min={0} max={1} step={0.05} format={formatPercent} />
+      </Disclosure>
+
+      <div class='speech-actions'>
+         <Button
+            variant='primary'
+            icon={Play}
+            label='Speak'
+            pendingLabel='Speaking'
+            isPending={synthesize.isPending}
+            disabled={!ttsText.trim()}
+            onclick={speak}
+         />
       </div>
 
-      {#if voices.length > 0}
-         <p class='hint'>{voices.length} voice(s) available in the current environment.</p>
+      {#if synthesize.error}
+         <InlineError error={synthesize.error} />
+      {:else if synthesize.durationMs !== null && !synthesize.isPending}
+         <ResultBlock title='Spoken' meta={[ formatDuration(synthesize.durationMs), `${spokenText.length} characters` ]}>
+            <p class='speech-transcript'>{spokenText}</p>
+         </ResultBlock>
+      {:else if !synthesize.isPending}
+         <EmptyState icon={Volume2} message='Speech plays through the default audio output.' />
       {/if}
-   </section>
-</div>
+   </Panel>
+</Page>
 
 <style lang='scss'>
-   .tab-grid {
-      display: grid;
-      gap: 1rem;
-      grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
-   }
-
-   .panel {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-lg);
-      background: oklch(100% 0 0 / 5%);
-      box-shadow: var(--shadow-md);
-      padding: 1.3rem;
-   }
-
-   .panel-header {
-      display: flex;
-      gap: 0.9rem;
-      align-items: flex-start;
-
-      :global(svg) {
-         color: var(--accent);
-         font-size: 1.25rem;
-         flex-shrink: 0;
-         margin-top: 0.15rem;
+   .speech {
+      &-actions {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-2);
       }
 
-      h2,
-      p {
+      &-transcript {
+         font-size: var(--font-size-lg);
+         line-height: var(--line-height-prose);
+
+         &--partial {
+            color: var(--color-text-muted);
+         }
+      }
+
+      &-alternatives {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-1);
+         padding-inline-start: var(--space-5);
          margin: 0;
+         color: var(--color-text-muted);
+
+         li::marker {
+            font-size: var(--font-size-sm);
+         }
       }
 
-      p {
-         color: var(--text-muted);
-         margin-top: 0.3rem;
-      }
-   }
-
-   .field {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-
-      label {
-         color: var(--text-muted);
-         font-size: 0.86rem;
-      }
-   }
-
-   select,
-   textarea,
-   input[type='range'] {
-      width: 100%;
-   }
-
-   select,
-   textarea,
-   input {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(9% 0.01 260 / 72%);
-      color: var(--text);
-      padding: 0.85rem 0.95rem;
-   }
-
-   textarea {
-      min-height: 8rem;
-      resize: vertical;
-   }
-
-   .slider-grid {
-      display: grid;
-      gap: 1rem;
-      grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-   }
-
-   .actions-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem;
-   }
-
-   button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(100% 0 0 / 5%);
-      color: var(--text);
-      cursor: pointer;
-      padding: 0.8rem 1rem;
-      transition: border-color 0.2s ease, transform 0.2s ease;
-
-      &:hover:not(:disabled) {
-         border-color: oklch(100% 0 0 / 18%);
-         transform: translateY(-0.05rem);
+      &-alternativeScore {
+         margin-inline-start: var(--space-2);
+         font-variant-numeric: tabular-nums;
+         font-size: var(--font-size-sm);
       }
 
-      &:disabled {
-         cursor: not-allowed;
-         opacity: 0.6;
-      }
-
-      &.primary {
-         background: linear-gradient(135deg, var(--accent), oklch(72% 0.2 220));
-         border-color: transparent;
-         color: white;
-      }
-
-      &.danger {
-         background: linear-gradient(135deg, var(--error), oklch(70% 0.18 10));
-         border-color: transparent;
-         color: white;
-      }
-   }
-
-   .result-card {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(9% 0.01 260 / 72%);
-      padding: 1rem;
-   }
-
-   .result-header,
-   .result-meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-   }
-
-   .result-header {
-      margin-bottom: 0.8rem;
-
-      h3,
-      span {
-         margin: 0;
-      }
-
-      span {
-         color: var(--text-muted);
-         font-size: 0.82rem;
-      }
-   }
-
-   .transcript {
-      margin: 0;
-      font-size: 1.05rem;
-      line-height: 1.6;
-   }
-
-   .result-meta {
-      color: var(--text-muted);
-      font-size: 0.84rem;
-      margin-top: 0.8rem;
-   }
-
-   .hint {
-      margin: 0;
-      color: var(--text-muted);
-      font-size: 0.82rem;
-   }
-
-   .spin {
-      animation: spin 1s linear infinite;
-   }
-
-   @keyframes spin {
-      from {
-         transform: rotate(0deg);
-      }
-
-      to {
-         transform: rotate(360deg);
-      }
    }
 </style>

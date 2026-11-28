@@ -1,5 +1,5 @@
 {
-  "name": "tauri-app",
+  "name": "device-ai-demo",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,11 +7,14 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:dev:automation": "tauri dev --features automation"
   },
   "dependencies": {
     "@hypothesi/tauri-plugin-device-ai-apis": "file:../../",
-    "@iconify/svelte": "5.2.4"
+    "@lucide/svelte": "1.72.0",
+    "dompurify": "3.4.17",
+    "marked": "18.2.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "6.2.4",
@@ -20,8 +23,5 @@
     "sass-embedded": "1.108.2",
     "svelte": "5.59.2",
     "vite": "7.3.8"
-  },
-  "peerDependencies": {
-    "@tauri-apps/api": "^2.11.1"
   }
 }

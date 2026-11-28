@@ -1,214 +1,231 @@
 <script>
-   import Icon from '@iconify/svelte';
+   import CircleCheck from '@lucide/svelte/icons/circle-check';
+   import CircleDashed from '@lucide/svelte/icons/circle-dashed';
+   import CircleMinus from '@lucide/svelte/icons/circle-minus';
+   import CircleX from '@lucide/svelte/icons/circle-x';
+   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+   import Play from '@lucide/svelte/icons/play';
+   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+   import { onMount } from 'svelte';
 
-   let { testResults, isRunningTests, testProgress, runTests } = $props();
+   import Button from '../ui/button.svelte';
+   import InlineError from '../ui/inline-error.svelte';
+   import Page from '../ui/page.svelte';
+   import Panel from '../ui/panel.svelte';
+   import StatusBadge from '../ui/status-badge.svelte';
+   import { log } from '../../lib/activity-log.svelte.js';
+   import { device } from '../../lib/capabilities.svelte.js';
+   import { describeError } from '../../lib/errors.js';
+   import { formatDuration } from '../../lib/format.js';
+   import { announce, beginTask } from '../../lib/status.svelte.js';
+   import { listTests, runTests, summarizeResults } from '../../lib/test-suite.js';
 
-   function getStatusIcon(status) {
-      if (status === 'pass') {
-         return 'lucide:badge-check';
+   const STATUS_DISPLAY = Object.freeze({
+      pending: { label: 'Queued', tone: 'neutral', icon: CircleDashed },
+      running: { label: 'Running', tone: 'info', icon: LoaderCircle },
+      pass: { label: 'Pass', tone: 'success', icon: CircleCheck },
+      fail: { label: 'Fail', tone: 'danger', icon: CircleX },
+      error: { label: 'Error', tone: 'danger', icon: TriangleAlert },
+      skipped: { label: 'Skipped', tone: 'warning', icon: CircleMinus },
+   });
+
+   /** @type {import('../../lib/test-suite.js').TestCase[]} */
+   let tests = [];
+
+   let /** @type {import('../../lib/test-suite.js').TestResult[]} */
+       results = $state([]),
+       isRunning = $state(false),
+       hasRun = $state(false),
+       /** @type {import('../../lib/errors.js').DescribedError | null} */
+       loadError = $state(null);
+
+   const counts = $derived(summarizeResults(results)),
+         failedCount = $derived(counts.fail + counts.error),
+         summaryTone = $derived(failedCount > 0 ? 'danger' : 'success');
+
+   async function run() {
+      if (isRunning) {
+         return;
       }
 
-      if (status === 'fail') {
-         return 'lucide:circle-x';
-      }
+      const endTask = beginTask('Test suite');
 
-      if (status === 'error') {
-         return 'lucide:triangle-alert';
-      }
+      isRunning = true;
+      log(`Running ${tests.length} tests`);
 
-      return 'lucide:minus-circle';
+      try {
+         results = await runTests({
+            tests,
+            capabilities: device.capabilities,
+            onUpdate: (update) => {
+               results = update;
+            },
+         });
+         hasRun = true;
+
+         const summary = summarizeResults(results),
+               failures = summary.fail + summary.error,
+               message =
+                  `Tests finished: ${summary.pass} passed, ${summary.fail} failed, ` +
+                  `${summary.error} errors, ${summary.skipped} skipped`;
+
+         log(message, failures > 0 ? 'error' : 'success');
+         announce(message);
+      } finally {
+         isRunning = false;
+         endTask();
+      }
    }
+
+   onMount(async () => {
+      try {
+         tests = await listTests();
+         results = tests.map((test) => {
+            return { id: test.id, name: test.name, api: test.api, status: 'pending', details: '', durationMs: null };
+         });
+      } catch (error) {
+         loadError = describeError(error);
+      }
+   });
 </script>
 
-<section class='panel'>
-   <div class='panel-header'>
-      <div class='copy'>
-         <Icon icon='lucide:flask-conical' />
-         <div>
-            <h2>End-to-end tests</h2>
-            <p>Run the sample-based validation suite across the shipped AI features.</p>
-         </div>
-      </div>
+<Page
+   title='Tests'
+   description='Calls each plugin API that needs no user input, using the bundled samples, and checks the answers. Features this device lacks are skipped, not failed.'
+   layout='stack'
+>
+   <Panel title='Test suite' description={`${results.length} tests: API checks first, then one test per sample in public/samples/manifest.json.`}>
+      {#snippet actions()}
+         <Button
+            variant='primary'
+            icon={Play}
+            label={hasRun ? 'Run again' : 'Run tests'}
+            pendingLabel={`Running ${counts.pass + counts.fail + counts.error + counts.skipped + 1} of ${results.length}`}
+            isPending={isRunning}
+            disabled={results.length === 0}
+            data-action='run-tests'
+            onclick={run}
+         />
+      {/snippet}
 
-      {#if isRunningTests}
-         <span class='progress-pill'>
-            {testProgress.current}/{testProgress.total}
-         </span>
+      {#if loadError}
+         <InlineError error={loadError} />
       {/if}
-   </div>
 
-   <button type='button' class='primary large' disabled={isRunningTests} onclick={runTests}>
-      <span class:spin={isRunningTests}>
-         <Icon icon={isRunningTests ? 'lucide:loader-2' : 'lucide:play-circle'} />
-      </span>
-      {isRunningTests
-         ? `Running (${testProgress.current}/${testProgress.total})...`
-         : 'Run tests'}
-   </button>
+      <p class='tests-summary' role='status' data-testid='test-summary' data-state={isRunning ? 'running' : hasRun ? 'done' : 'idle'}>
+         {#if hasRun && !isRunning}
+            <StatusBadge
+               tone={summaryTone}
+               label={failedCount > 0 ? `${failedCount} of ${results.length} failed` : 'All runnable tests passed'}
+            />
+            <span class='tests-counts'>
+               {counts.pass} passed, {counts.fail} failed, {counts.error} errors, {counts.skipped} skipped
+            </span>
+         {:else if isRunning}
+            <span class='tests-counts'>Running...</span>
+         {:else}
+            <span class='tests-counts'>Not run yet.</span>
+         {/if}
+      </p>
 
-   {#if testResults.length > 0}
-      <div class='result-list'>
-         {#each testResults as result}
-            <article class='result-card' class:pass={result.status === 'pass'} class:fail={result.status === 'fail'} class:error={result.status === 'error'}>
-               <div class='result-header'>
-                  <div class='title-row'>
-                     <Icon icon={getStatusIcon(result.status)} />
-                     <strong>{result.name}</strong>
-                  </div>
-                  <span class='status-badge'>{result.status.toUpperCase()}</span>
+      <ol class='tests-list'>
+         {#each results as result (result.id)}
+            {@const display = hasRun || isRunning ? STATUS_DISPLAY[result.status] : null}
+            <li class='tests-item' data-test-id={result.id} data-status={result.status}>
+               <div class='tests-itemStatus'>
+                  {#if display}
+                     <StatusBadge
+                        tone={display.tone}
+                        icon={display.icon}
+                        label={display.label}
+                        iconClass={result.status === 'running' ? 'icon icon--spin' : 'icon'}
+                     />
+                  {:else}
+                     <StatusBadge label='Not run' />
+                  {/if}
                </div>
-
-               <p class='description'>{result.description}</p>
-               <p class='details'>{result.details}</p>
-            </article>
+               <div class='tests-itemBody'>
+                  <p class='tests-itemName'>
+                     {result.name}
+                     <code>{result.api}()</code>
+                  </p>
+                  {#if result.details}
+                     <p class='tests-itemDetails'>{result.details}</p>
+                  {/if}
+               </div>
+               {#if result.durationMs !== null}
+                  <span class='tests-itemDuration'>{formatDuration(result.durationMs)}</span>
+               {/if}
+            </li>
          {/each}
-      </div>
-   {/if}
-</section>
+      </ol>
+   </Panel>
+</Page>
 
 <style lang='scss'>
-   .panel,
-   .result-card {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-lg);
-      background: oklch(100% 0 0 / 5%);
-      box-shadow: var(--shadow-md);
-   }
-
-   .panel {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-      padding: 1.3rem;
-   }
-
-   .panel-header,
-   .copy,
-   .result-header,
-   .title-row {
-      display: flex;
-      align-items: center;
-      gap: 0.85rem;
-      justify-content: space-between;
-   }
-
-   .panel-header {
-      flex-wrap: wrap;
-   }
-
-   .copy {
-      justify-content: flex-start;
-
-      :global(svg) {
-         color: var(--accent);
-         font-size: 1.2rem;
-         flex-shrink: 0;
+   .tests {
+      &-summary {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-2) var(--space-3);
       }
 
-      h2,
-      p {
+      &-counts {
+         color: var(--color-text-muted);
+      }
+
+      &-list {
+         display: flex;
+         flex-direction: column;
+         padding: 0;
          margin: 0;
+         border: 1px solid var(--color-border);
+         border-radius: var(--radius-md);
+         list-style: none;
       }
 
-      p {
-         color: var(--text-muted);
-         margin-top: 0.3rem;
-      }
-   }
+      &-item {
+         display: grid;
+         grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+         align-items: baseline;
+         gap: var(--space-3);
+         padding: var(--space-3);
 
-   .progress-pill {
-      border-radius: 999px;
-      background: oklch(72% 0.2 220 / 14%);
-      color: var(--accent);
-      font-weight: 700;
-      padding: 0.45rem 0.75rem;
-   }
-
-   button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      border: 1px solid transparent;
-      border-radius: var(--radius-md);
-      cursor: pointer;
-      padding: 0.9rem 1rem;
-
-      &:disabled {
-         cursor: not-allowed;
-         opacity: 0.6;
-      }
-   }
-
-   .primary {
-      background: linear-gradient(135deg, var(--accent), oklch(72% 0.2 220));
-      color: white;
-
-      &.large {
-         width: 100%;
-      }
-   }
-
-   .result-list {
-      display: grid;
-      gap: 0.85rem;
-   }
-
-   .result-card {
-      padding: 1rem;
-
-      &.pass {
-         border-color: oklch(70% 0.15 150 / 25%);
+         & + & {
+            border-top: 1px solid var(--color-border);
+         }
       }
 
-      &.fail {
-         border-color: oklch(80% 0.16 90 / 25%);
+      &-itemBody {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-1);
       }
 
-      &.error {
-         border-color: oklch(60% 0.18 25 / 35%);
-      }
-   }
+      &-itemName {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: baseline;
+         gap: var(--space-1) var(--space-2);
+         font-weight: var(--font-weight-medium);
 
-   .result-header {
-      flex-wrap: wrap;
-   }
-
-   .title-row {
-      justify-content: flex-start;
-   }
-
-   .status-badge {
-      border-radius: 999px;
-      background: oklch(100% 0 0 / 6%);
-      color: var(--text-muted);
-      font-size: 0.78rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      padding: 0.35rem 0.65rem;
-   }
-
-   .description,
-   .details {
-      margin: 0.75rem 0 0;
-      line-height: 1.55;
-   }
-
-   .description {
-      color: var(--text-muted);
-   }
-
-   .spin {
-      animation: spin 1s linear infinite;
-   }
-
-   @keyframes spin {
-      from {
-         transform: rotate(0deg);
+         code {
+            color: var(--color-accent-text);
+            font-size: var(--font-size-sm);
+            font-weight: var(--font-weight-regular);
+         }
       }
 
-      to {
-         transform: rotate(360deg);
+      &-itemDetails {
+         color: var(--color-text-muted);
+         overflow-wrap: anywhere;
+      }
+
+      &-itemDuration {
+         color: var(--color-text-muted);
+         font-variant-numeric: tabular-nums;
+         font-size: var(--font-size-sm);
       }
    }
 </style>

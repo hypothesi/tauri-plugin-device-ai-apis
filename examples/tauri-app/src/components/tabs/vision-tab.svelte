@@ -1,565 +1,502 @@
 <script>
-   import Icon from '@iconify/svelte';
+   import { vision } from '@hypothesi/tauri-plugin-device-ai-apis';
+   import ImageIcon from '@lucide/svelte/icons/image';
+   import Play from '@lucide/svelte/icons/play';
+   import ScanEye from '@lucide/svelte/icons/scan-eye';
 
-   let {
-      detectLandmarks = $bindable(),
-      classifyAttributes = $bindable(),
-      maxClassifications = $bindable(),
-      ocrResult,
-      ocrImage,
-      isProcessingOcr,
-      barcodeResults,
-      barcodeImage,
-      isProcessingBarcode,
-      faceResults,
-      faceImage,
-      isProcessingFaces,
-      classificationResults,
-      classificationImage,
-      isProcessingClassification,
-      handleOcrImage,
-      handleBarcodeImage,
-      handleFaceImage,
-      handleClassificationImage,
-   } = $props();
+   import Button from '../ui/button.svelte';
+   import CheckboxField from '../ui/checkbox-field.svelte';
+   import EmptyState from '../ui/empty-state.svelte';
+   import FilePicker from '../ui/file-picker.svelte';
+   import InlineError from '../ui/inline-error.svelte';
+   import Meter from '../ui/meter.svelte';
+   import OperationOutput from '../ui/operation-output.svelte';
+   import Page from '../ui/page.svelte';
+   import Panel from '../ui/panel.svelte';
+   import RangeField from '../ui/range-field.svelte';
+   import ResultBlock from '../ui/result-block.svelte';
+   import SegmentedTabs from '../ui/segmented-tabs.svelte';
+   import SelectField from '../ui/select-field.svelte';
+   import StatusBadge from '../ui/status-badge.svelte';
+   import { listFeatureKeys, sampleImages } from '../../lib/demo-config.js';
+   import { describeError } from '../../lib/errors.js';
+   import { blobToDataURL, dataURLToBase64, fetchSample } from '../../lib/files.js';
+   import { formatDuration, formatPercent } from '../../lib/format.js';
+   import { Operation } from '../../lib/Operation.svelte.js';
 
-   function formatPercent(value) {
-      return `${(value * 100).toFixed(0)}%`;
+   const tools = Object.freeze([
+      { id: 'text', label: 'Text' },
+      { id: 'barcodes', label: 'Barcodes' },
+      { id: 'faces', label: 'Faces' },
+      { id: 'classify', label: 'Classify' },
+   ]);
+
+   const recognitionLevels = Object.freeze([
+      { value: 'accurate', label: 'Accurate' },
+      { value: 'fast', label: 'Fast' },
+   ]);
+
+   /** @type {Record<string, Operation<any>>} */
+   const operations = {
+      text: new Operation('vision.recognizeText'),
+      barcodes: new Operation('vision.detectBarcodes'),
+      faces: new Operation('vision.detectFaces'),
+      classify: new Operation('vision.classifyImage'),
+   };
+
+   let tool = $state('text'),
+       /** @type {{ dataURL: string, name: string } | null} */
+       image = $state(null),
+       /** @type {import('../../lib/errors.js').DescribedError | null} */
+       imageError = $state(null),
+       isLoadingImage = $state(false),
+       recognitionLevel = $state('accurate'),
+       detectLandmarks = $state(true),
+       classifyAttributes = $state(true),
+       maxResults = $state(5),
+       minConfidence = $state(0.1);
+
+   const operation = $derived(operations[tool]),
+         isBusy = $derived(isLoadingImage || Object.values(operations).some((op) => {
+            return op.isPending;
+         })),
+         overlayBoxes = $derived(listOverlayBoxes(tool, operation.result));
+
+   /**
+    * @param {string} activeTool
+    * @param {any} result
+    * @returns {{ key: string, box: import('@hypothesi/tauri-plugin-device-ai-apis').BoundingBox, label: string }[]}
+    */
+   function listOverlayBoxes(activeTool, result) {
+      if (!result) {
+         return [];
+      }
+
+      if (activeTool === 'text') {
+         return result.blocks.map((block, index) => {
+            return { key: `t${index}`, box: block.boundingBox, label: block.text };
+         });
+      }
+
+      if (activeTool === 'barcodes' || activeTool === 'faces') {
+         return result.map((item, index) => {
+            return { key: `${activeTool}${index}`, box: item.boundingBox, label: item.rawValue ?? `Face ${index + 1}` };
+         });
+      }
+
+      return [];
    }
 
-   function formatPoint(point) {
-      return `(${formatPercent(point.x)}, ${formatPercent(point.y)})`;
+   /**
+    * @param {Blob} blob
+    * @param {string} name
+    */
+   async function useImage(blob, name) {
+      isLoadingImage = true;
+      imageError = null;
+
+      try {
+         image = { dataURL: await blobToDataURL(blob), name };
+         // Results describe the previous image, so they would be wrong next to the new one.
+         Object.values(operations).forEach((op) => {
+            op.reset();
+         });
+      } catch (error) {
+         imageError = describeError(error);
+      } finally {
+         isLoadingImage = false;
+      }
    }
 
-   function formatBoundingBox(box) {
-      return (
-         `Position ${formatPercent(box.x)}, ${formatPercent(box.y)} ` +
-         `- size ${formatPercent(box.width)} x ${formatPercent(box.height)}`
+   /** @param {File} file */
+   function useFile(file) {
+      useImage(file, file.name);
+   }
+
+   /** @param {typeof sampleImages[number]} sample */
+   async function useSample(sample) {
+      isLoadingImage = true;
+
+      try {
+         await useImage(await fetchSample(sample.file), sample.file);
+         tool = sample.tool;
+      } catch (error) {
+         imageError = describeError(error);
+         isLoadingImage = false;
+      }
+   }
+
+   function analyze() {
+      if (!image) {
+         return;
+      }
+
+      const source = { base64: dataURLToBase64(image.dataURL) };
+
+      if (tool === 'text') {
+         operations.text.run(
+            () => {
+               return vision.recognizeText(source, { recognitionLevel });
+            },
+            {
+               summarize: (result) => {
+                  return `${result.blocks.length} text block(s)`;
+               },
+            },
+         );
+         return;
+      }
+
+      if (tool === 'barcodes') {
+         operations.barcodes.run(
+            () => {
+               return vision.detectBarcodes(source);
+            },
+            {
+               summarize: (result) => {
+                  return `${result.length} barcode(s)`;
+               },
+            },
+         );
+         return;
+      }
+
+      if (tool === 'faces') {
+         operations.faces.run(
+            () => {
+               return vision.detectFaces(source, { detectLandmarks, classifyAttributes });
+            },
+            {
+               summarize: (result) => {
+                  return `${result.length} face(s)`;
+               },
+            },
+         );
+         return;
+      }
+
+      operations.classify.run(
+         () => {
+            return vision.classifyImage(source, { maxResults, minConfidence });
+         },
+         {
+            summarize: (result) => {
+               return `${result.length} label(s)`;
+            },
+         },
       );
+   }
+
+   /** @param {import('@hypothesi/tauri-plugin-device-ai-apis').BoundingBox} box */
+   function formatBox(box) {
+      return `x ${formatPercent(box.x)} y ${formatPercent(box.y)}, ${formatPercent(box.width)} x ${formatPercent(box.height)}`;
+   }
+
+   /** @param {number | undefined} angle */
+   function formatAngle(angle) {
+      return angle === undefined ? null : `${angle.toFixed(1)} deg`;
    }
 </script>
 
-<div class='tool-grid'>
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:file-search' />
-         <div>
-            <h2>Text recognition</h2>
-            <p>Extract text blocks from a still image and inspect the recognized output.</p>
-         </div>
-      </div>
-
-      <div class='upload-zone'>
-         <input id='ocr-upload' type='file' accept='image/*' onchange={handleOcrImage} />
-         <label for='ocr-upload'>
-            <Icon icon='lucide:upload-cloud' />
-            <span>Upload image for OCR</span>
-         </label>
-      </div>
-
-      {#if ocrImage}
-         <div class='preview-card'>
-            <img src={ocrImage} alt='OCR input preview' />
-         </div>
-      {/if}
-
-      {#if isProcessingOcr}
-         <p class='status-note'>Processing image...</p>
-      {:else if ocrResult}
-         <div class='result-card'>
-            <div class='result-header'>
-               <h3>Extracted text</h3>
-               <span>{ocrResult.blocks?.length || 0} block(s)</span>
-            </div>
-            <pre>{ocrResult.text || '(No text found)'}</pre>
-         </div>
-      {/if}
-   </section>
-
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:scan-barcode' />
-         <div>
-            <h2>Barcode detection</h2>
-            <p>Decode QR codes and other supported barcode formats from a still image.</p>
-         </div>
-      </div>
-
-      <div class='upload-zone'>
-         <input id='barcode-upload' type='file' accept='image/*' onchange={handleBarcodeImage} />
-         <label for='barcode-upload'>
-            <Icon icon='lucide:barcode' />
-            <span>Upload image for scanning</span>
-         </label>
-      </div>
-
-      {#if barcodeImage}
-         <div class='preview-card'>
-            <img src={barcodeImage} alt='Barcode input preview' />
-         </div>
-      {/if}
-
-      {#if isProcessingBarcode}
-         <p class='status-note'>Scanning for barcodes...</p>
-      {:else if barcodeResults.length > 0}
-         <div class='result-card'>
-            <div class='result-header'>
-               <h3>Detected barcodes</h3>
-               <span>{barcodeResults.length} result(s)</span>
-            </div>
-
-            <div class='stack-list'>
-               {#each barcodeResults as barcode}
-                  <article class='stack-item'>
-                     <div class='stack-item-header'>
-                        <strong>{barcode.format}</strong>
-                        <span>{formatBoundingBox(barcode.boundingBox)}</span>
-                     </div>
-                     <code>{barcode.rawValue}</code>
-                  </article>
-               {/each}
-            </div>
-         </div>
-      {:else if barcodeImage}
-         <p class='empty-note'>No barcodes were detected in the uploaded image.</p>
-      {/if}
-   </section>
-
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:user-square-2' />
-         <div>
-            <h2>Face detection</h2>
-            <p>Inspect pose, bounds, landmarks, and classified attributes for each face.</p>
-         </div>
-      </div>
-
-      <div class='toggle-row'>
-         <label class='toggle-pill'>
-            <input type='checkbox' bind:checked={detectLandmarks} />
-            <span>Detect landmarks</span>
-         </label>
-
-         <label class='toggle-pill'>
-            <input type='checkbox' bind:checked={classifyAttributes} />
-            <span>Classify attributes</span>
-         </label>
-      </div>
-
-      <div class='upload-zone'>
-         <input id='face-upload' type='file' accept='image/*' onchange={handleFaceImage} />
-         <label for='face-upload'>
-            <Icon icon='lucide:camera' />
-            <span>Upload image for face detection</span>
-         </label>
-      </div>
-
-      {#if faceImage}
-         <div class='preview-card'>
-            <img src={faceImage} alt='Face detection input preview' />
-         </div>
-      {/if}
-
-      {#if isProcessingFaces}
-         <p class='status-note'>Detecting faces...</p>
-      {:else if faceResults.length > 0}
-         <div class='stack-list'>
-            {#each faceResults as face, index}
-               <article class='face-card'>
-                  <div class='stack-item-header'>
-                     <strong>Face {index + 1}</strong>
-                     <span>{formatBoundingBox(face.boundingBox)}</span>
-                  </div>
-
-                  <div class='metric-row'>
-                     {#if face.rollAngle != null}
-                        <span>Roll: {face.rollAngle.toFixed(1)}deg</span>
-                     {/if}
-
-                     {#if face.yawAngle != null}
-                        <span>Yaw: {face.yawAngle.toFixed(1)}deg</span>
-                     {/if}
-                  </div>
-
-                  {#if face.landmarks}
-                     <div class='detail-block'>
-                        <h4>Landmarks</h4>
-                        <div class='chip-list'>
-                           {#if face.landmarks.leftEye}
-                              <span>Left eye {formatPoint(face.landmarks.leftEye)}</span>
-                           {/if}
-                           {#if face.landmarks.rightEye}
-                              <span>Right eye {formatPoint(face.landmarks.rightEye)}</span>
-                           {/if}
-                           {#if face.landmarks.nose}
-                              <span>Nose {formatPoint(face.landmarks.nose)}</span>
-                           {/if}
-                           {#if face.landmarks.mouthLeft}
-                              <span>Mouth left {formatPoint(face.landmarks.mouthLeft)}</span>
-                           {/if}
-                           {#if face.landmarks.mouthRight}
-                              <span>Mouth right {formatPoint(face.landmarks.mouthRight)}</span>
-                           {/if}
-                        </div>
-                     </div>
-                  {/if}
-
-                  {#if face.attributes}
-                     <div class='detail-block'>
-                        <h4>Attributes</h4>
-
-                        {#if face.attributes.smilingProbability != null}
-                           <div class='meter'>
-                              <div class='meter-header'>
-                                 <span>Smiling</span>
-                                 <strong>{formatPercent(face.attributes.smilingProbability)}</strong>
-                              </div>
-                              <div class='meter-track'>
-                                 <div class='meter-fill' style={`width: ${formatPercent(face.attributes.smilingProbability)}`}></div>
-                              </div>
-                           </div>
-                        {/if}
-
-                        {#if face.attributes.leftEyeOpenProbability != null}
-                           <div class='meter'>
-                              <div class='meter-header'>
-                                 <span>Left eye open</span>
-                                 <strong>{formatPercent(face.attributes.leftEyeOpenProbability)}</strong>
-                              </div>
-                              <div class='meter-track'>
-                                 <div class='meter-fill' style={`width: ${formatPercent(face.attributes.leftEyeOpenProbability)}`}></div>
-                              </div>
-                           </div>
-                        {/if}
-
-                        {#if face.attributes.rightEyeOpenProbability != null}
-                           <div class='meter'>
-                              <div class='meter-header'>
-                                 <span>Right eye open</span>
-                                 <strong>{formatPercent(face.attributes.rightEyeOpenProbability)}</strong>
-                              </div>
-                              <div class='meter-track'>
-                                 <div class='meter-fill' style={`width: ${formatPercent(face.attributes.rightEyeOpenProbability)}`}></div>
-                              </div>
-                           </div>
-                        {/if}
-                     </div>
-                  {/if}
-               </article>
+<Page
+   title='Vision'
+   description='Run text recognition, barcode decoding, face detection and image classification on a still image.'
+   featureKeys={listFeatureKeys('vision')}
+>
+   <Panel title='Image' description='Use a bundled sample or choose your own file. The image never leaves the device.'>
+      <div class='vision-sources'>
+         <FilePicker label='Choose image' disabled={isBusy} data-action='choose-image' onSelect={useFile} />
+         <span class='vision-sourcesLabel' id='vision-samples-label'>or a sample:</span>
+         <div class='vision-samples' role='group' aria-labelledby='vision-samples-label'>
+            {#each sampleImages as sample (sample.file)}
+               <Button
+                  size='sm'
+                  label={sample.label}
+                  disabled={isBusy}
+                  aria-pressed={image?.name === sample.file}
+                  data-sample={sample.file}
+                  onclick={() => {
+                     useSample(sample);
+                  }}
+               />
             {/each}
          </div>
-      {:else if faceImage}
-         <p class='empty-note'>No faces were detected in the uploaded image.</p>
-      {/if}
-   </section>
-
-   <section class='panel'>
-      <div class='panel-header'>
-         <Icon icon='lucide:image' />
-         <div>
-            <h2>Image classification</h2>
-            <p>Return ranked labels for objects and scenes present in the uploaded image.</p>
-         </div>
       </div>
 
-      <div class='field'>
-         <label for='max-results'>Max results: {maxClassifications}</label>
-         <input id='max-results' type='range' bind:value={maxClassifications} min='1' max='20' step='1' />
-      </div>
-
-      <div class='upload-zone'>
-         <input
-            id='classification-upload'
-            type='file'
-            accept='image/*'
-            onchange={handleClassificationImage}
-         />
-         <label for='classification-upload'>
-            <Icon icon='lucide:tag' />
-            <span>Upload image to classify</span>
-         </label>
-      </div>
-
-      {#if classificationImage}
-         <div class='preview-card'>
-            <img src={classificationImage} alt='Classification input preview' />
-         </div>
+      {#if imageError}
+         <InlineError error={imageError} />
       {/if}
 
-      {#if isProcessingClassification}
-         <p class='status-note'>Classifying image...</p>
-      {:else if classificationResults.length > 0}
-         <div class='result-card'>
-            <div class='result-header'>
-               <h3>Classification results</h3>
-               <span>{classificationResults.length} label(s)</span>
-            </div>
-
-            <div class='stack-list compact'>
-               {#each classificationResults as classification}
-                  <div class='classification-row'>
-                     <div class='classification-copy'>
-                        <strong>{classification.identifier}</strong>
-                        <span>{formatPercent(classification.confidence)}</span>
-                     </div>
-                     <div class='meter-track'>
-                        <div class='meter-fill' style={`width: ${formatPercent(classification.confidence)}`}></div>
-                     </div>
-                  </div>
+      {#if image}
+         <figure class='vision-preview'>
+            <div class='vision-stage'>
+               <img src={image.dataURL} alt={`Selected image ${image.name}`} />
+               <!-- Boxes use physical left/top: they are image coordinates, not text flow. -->
+               {#each overlayBoxes as overlay (overlay.key)}
+                  <span
+                     class='vision-box'
+                     style:left={formatPercent(overlay.box.x, 2)}
+                     style:top={formatPercent(overlay.box.y, 2)}
+                     style:width={formatPercent(overlay.box.width, 2)}
+                     style:height={formatPercent(overlay.box.height, 2)}
+                     title={overlay.label}
+                     aria-hidden='true'
+                  ></span>
                {/each}
             </div>
-         </div>
-      {:else if classificationImage}
-         <p class='empty-note'>No classifications were returned for the uploaded image.</p>
+            <figcaption class='vision-caption'>
+               <code>{image.name}</code>
+               {#if overlayBoxes.length}
+                  <span>{overlayBoxes.length} region(s) outlined</span>
+               {/if}
+            </figcaption>
+         </figure>
+      {:else}
+         <EmptyState icon={ImageIcon} message='No image selected yet.' />
       {/if}
-   </section>
-</div>
+   </Panel>
+
+   <Panel
+      title='Analysis'
+      api={operation.api}
+      description='Pick what to look for, adjust its options, then run it on the image.'
+   >
+      <SegmentedTabs items={tools} bind:value={tool} idPrefix='vision' label='Vision API' />
+
+      <div
+         class='vision-toolPanel'
+         id={`vision-panel-${tool}`}
+         role='tabpanel'
+         aria-labelledby={`vision-tab-${tool}`}
+      >
+         {#if tool === 'text'}
+            <SelectField
+               label='Recognition level'
+               bind:value={recognitionLevel}
+               options={recognitionLevels}
+               hint='Fast trades accuracy for speed (OcrOptions.recognitionLevel).'
+               disabled={isBusy}
+            />
+         {:else if tool === 'faces'}
+            <CheckboxField label='Detect landmarks' bind:checked={detectLandmarks} disabled={isBusy} />
+            <CheckboxField label='Classify attributes' hint='Smiling and eyes-open probabilities.' bind:checked={classifyAttributes} disabled={isBusy} />
+         {:else if tool === 'classify'}
+            <RangeField label='Maximum labels' bind:value={maxResults} min={1} max={20} disabled={isBusy} />
+            <RangeField
+               label='Minimum confidence'
+               bind:value={minConfidence}
+               min={0}
+               max={0.9}
+               step={0.05}
+               format={formatPercent}
+               disabled={isBusy}
+            />
+         {:else}
+            <p class='vision-note'>Detects every supported 1D and 2D format.</p>
+         {/if}
+
+         <div>
+            <Button
+               variant='primary'
+               icon={Play}
+               label={`Run ${operation.api}()`}
+               pendingLabel='Running'
+               isPending={operation.isPending}
+               disabled={!image || (isBusy && !operation.isPending)}
+               data-action='analyze'
+               onclick={analyze}
+            />
+         </div>
+
+         <OperationOutput {operation} emptyIcon={ScanEye} emptyMessage={image ? 'Run the analysis to see results.' : 'Choose an image first.'}>
+            {#snippet children(result)}
+               {@const meta = operation.durationMs === null ? [] : [ formatDuration(operation.durationMs) ]}
+               {#if tool === 'text'}
+                  <ResultBlock
+                     title='Recognized text'
+                     meta={[ `${result.blocks.length} block(s)`, ...meta ]}
+                     copyText={result.text}
+                     raw={result}
+                     data-testid='vision-result'
+                  >
+                     <pre class='vision-text'>{result.text || '(No text found)'}</pre>
+                  </ResultBlock>
+               {:else if tool === 'barcodes'}
+                  <ResultBlock title='Barcodes' meta={[ `${result.length} found`, ...meta ]} raw={result} data-testid='vision-result'>
+                     {#each result as barcode, index (index)}
+                        <div class='vision-item'>
+                           <div class='vision-itemHeader'>
+                              <StatusBadge tone='info' label={barcode.format} />
+                              <code class='vision-value'>{barcode.rawValue}</code>
+                           </div>
+                           {#if barcode.parsedData !== undefined && barcode.parsedData !== null}
+                              <p class='vision-subheading'>Parsed data</p>
+                              <pre class='vision-parsed'>{JSON.stringify(barcode.parsedData, null, 2)}</pre>
+                           {/if}
+                        </div>
+                     {:else}
+                        <p class='vision-note'>No barcodes found in this image.</p>
+                     {/each}
+                  </ResultBlock>
+               {:else if tool === 'faces'}
+                  <ResultBlock title='Faces' meta={[ `${result.length} found`, ...meta ]} raw={result} data-testid='vision-result'>
+                     {#each result as face, index (index)}
+                        <div class='vision-item'>
+                           <div class='vision-itemHeader'>
+                              <strong>Face {index + 1}</strong>
+                              <span class='vision-muted'>{formatBox(face.boundingBox)}</span>
+                           </div>
+                           {#if face.rollAngle !== undefined || face.yawAngle !== undefined}
+                              <p class='vision-muted'>
+                                 {[ formatAngle(face.rollAngle) && `roll ${formatAngle(face.rollAngle)}`, formatAngle(face.yawAngle) && `yaw ${formatAngle(face.yawAngle)}` ]
+                                    .filter(Boolean)
+                                    .join(', ')}
+                              </p>
+                           {/if}
+                           {#if face.attributes}
+                              {#if face.attributes.smilingProbability !== undefined}
+                                 <Meter label='Smiling' value={face.attributes.smilingProbability} />
+                              {/if}
+                              {#if face.attributes.leftEyeOpenProbability !== undefined}
+                                 <Meter label='Left eye open' value={face.attributes.leftEyeOpenProbability} />
+                              {/if}
+                              {#if face.attributes.rightEyeOpenProbability !== undefined}
+                                 <Meter label='Right eye open' value={face.attributes.rightEyeOpenProbability} />
+                              {/if}
+                           {/if}
+                           {#if face.landmarks}
+                              <p class='vision-muted'>Landmarks: {Object.keys(face.landmarks).join(', ') || 'none'}</p>
+                           {/if}
+                        </div>
+                     {:else}
+                        <p class='vision-note'>No faces found in this image.</p>
+                     {/each}
+                  </ResultBlock>
+               {:else}
+                  <ResultBlock title='Labels' meta={[ `${result.length} label(s)`, ...meta ]} raw={result} data-testid='vision-result'>
+                     {#each result as label (label.identifier)}
+                        <Meter label={label.identifier} value={label.confidence} />
+                     {:else}
+                        <p class='vision-note'>No labels above the minimum confidence.</p>
+                     {/each}
+                  </ResultBlock>
+               {/if}
+            {/snippet}
+         </OperationOutput>
+      </div>
+   </Panel>
+</Page>
 
 <style lang='scss'>
-   .tool-grid {
-      display: grid;
-      gap: 1rem;
-      grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
-   }
-
-   .panel,
-   .result-card,
-   .stack-item,
-   .face-card {
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-lg);
-      background: oklch(100% 0 0 / 5%);
-      box-shadow: var(--shadow-md);
-   }
-
-   .panel {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-      padding: 1.3rem;
-   }
-
-   .panel-header {
-      display: flex;
-      gap: 0.9rem;
-      align-items: flex-start;
-
-      :global(svg) {
-         color: var(--accent);
-         flex-shrink: 0;
-         font-size: 1.2rem;
-         margin-top: 0.15rem;
-      }
-
-      h2,
-      p {
-         margin: 0;
-      }
-
-      p {
-         color: var(--text-muted);
-         margin-top: 0.3rem;
-      }
-   }
-
-   .field {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-
-      label {
-         color: var(--text-muted);
-         font-size: 0.86rem;
-      }
-   }
-
-   .upload-zone {
-      input {
-         display: none;
-      }
-
-      label {
+   .vision {
+      &-sources {
          display: flex;
+         flex-wrap: wrap;
          align-items: center;
-         justify-content: center;
-         gap: 0.65rem;
-         border: 1px dashed oklch(100% 0 0 / 12%);
-         border-radius: var(--radius-md);
-         background: oklch(9% 0.01 260 / 62%);
-         color: var(--text-muted);
-         cursor: pointer;
-         padding: 1rem;
-         transition: border-color 0.2s ease, color 0.2s ease;
+         gap: var(--space-2);
+      }
 
-         &:hover {
-            border-color: oklch(72% 0.2 220 / 35%);
-            color: var(--text);
+      &-sourcesLabel {
+         color: var(--color-text-muted);
+      }
+
+      &-samples {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-1);
+      }
+
+      &-preview {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-2);
+      }
+
+      &-stage {
+         position: relative;
+         align-self: center;
+         overflow: hidden;
+         border: 1px solid var(--color-border);
+         border-radius: var(--radius-md);
+         background: var(--color-surface-sunken);
+
+         img {
+            max-height: 22rem;
+            object-fit: contain;
          }
       }
-   }
 
-   .toggle-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem;
-   }
-
-   .toggle-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: 999px;
-      background: oklch(9% 0.01 260 / 62%);
-      color: var(--text);
-      padding: 0.55rem 0.9rem;
-
-      input {
-         margin: 0;
+      &-box {
+         position: absolute;
+         border: 2px solid var(--color-overlay-stroke);
+         border-radius: var(--radius-sm);
+         box-shadow: 0 0 0 1px rgb(0 0 0 / 50%);
+         pointer-events: none;
       }
-   }
 
-   .preview-card {
-      overflow: hidden;
-      border: 1px solid oklch(100% 0 0 / 8%);
-      border-radius: var(--radius-md);
-      background: oklch(9% 0.01 260 / 72%);
-
-      img {
-         display: block;
-         width: 100%;
-         max-height: 13rem;
-         object-fit: contain;
-         background: oklch(7% 0.01 260);
+      &-caption {
+         display: flex;
+         flex-wrap: wrap;
+         justify-content: space-between;
+         gap: var(--space-2);
+         color: var(--color-text-muted);
+         font-size: var(--font-size-sm);
       }
-   }
 
-   .status-note,
-   .empty-note {
-      margin: 0;
-      color: var(--text-muted);
-      font-size: 0.9rem;
-   }
+      &-toolPanel {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-4);
+      }
 
-   .result-card {
-      padding: 1rem;
+      &-note,
+      &-muted {
+         color: var(--color-text-muted);
+      }
 
-      pre {
-         margin: 0;
+      &-muted {
+         font-size: var(--font-size-sm);
+      }
+
+      &-text {
+         overflow: auto;
+         max-height: 20rem;
+         font-size: var(--font-size-sm);
+         line-height: var(--line-height-prose);
          white-space: pre-wrap;
-         word-break: break-word;
-         font-family: var(--font-mono);
-         line-height: 1.6;
-      }
-   }
-
-   .result-header,
-   .stack-item-header,
-   .meter-header,
-   .classification-copy {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-   }
-
-   .result-header {
-      margin-bottom: 0.8rem;
-
-      h3,
-      span {
-         margin: 0;
       }
 
-      span {
-         color: var(--text-muted);
-         font-size: 0.82rem;
+      &-item {
+         display: flex;
+         flex-direction: column;
+         gap: var(--space-2);
+
+         & + & {
+            padding-top: var(--space-3);
+            border-top: 1px solid var(--color-border);
+         }
       }
-   }
 
-   .stack-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-
-      &.compact {
-         gap: 1rem;
+      &-itemHeader {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-2);
       }
-   }
 
-   .stack-item,
-   .face-card {
-      padding: 0.9rem;
-   }
-
-   .stack-item {
-      code {
-         display: block;
-         margin-top: 0.65rem;
-         color: var(--accent);
-         font-family: var(--font-mono);
+      &-value {
          overflow-wrap: anywhere;
       }
-   }
 
-   .stack-item-header span,
-   .metric-row,
-   .classification-copy span {
-      color: var(--text-muted);
-      font-size: 0.82rem;
-   }
-
-   .metric-row,
-   .chip-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      margin-top: 0.75rem;
-   }
-
-   .chip-list span {
-      border-radius: 999px;
-      background: oklch(100% 0 0 / 6%);
-      padding: 0.35rem 0.6rem;
-      font-size: 0.8rem;
-   }
-
-   .detail-block {
-      margin-top: 0.9rem;
-
-      h4 {
-         margin: 0 0 0.55rem;
-         font-size: 0.9rem;
+      &-subheading {
+         color: var(--color-text-muted);
+         font-size: var(--font-size-sm);
+         font-weight: var(--font-weight-medium);
       }
-   }
 
-   .meter {
-      display: flex;
-      flex-direction: column;
-      gap: 0.45rem;
-
-      + .meter {
-         margin-top: 0.7rem;
+      &-parsed {
+         overflow: auto;
+         font-size: var(--font-size-sm);
       }
-   }
-
-   .meter-track {
-      overflow: hidden;
-      border-radius: 999px;
-      background: oklch(100% 0 0 / 6%);
-      height: 0.55rem;
-   }
-
-   .meter-fill {
-      height: 100%;
-      border-radius: inherit;
-      background: linear-gradient(135deg, var(--accent), oklch(72% 0.2 220));
-   }
-
-   .classification-row {
-      display: flex;
-      flex-direction: column;
-      gap: 0.45rem;
    }
 </style>
