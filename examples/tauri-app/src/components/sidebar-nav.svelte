@@ -12,6 +12,15 @@
 
    const currentTask = $derived(status.tasks[status.tasks.length - 1]),
          extraTaskCount = $derived(Math.max(status.tasks.length - 1, 0));
+
+   /** @type {HTMLElement | undefined} */
+   let nav = $state();
+
+   // On a phone the sections are one row that scrolls sideways. A tab opened from a link
+   // elsewhere on the page can be outside that row's visible part, so bring it into view.
+   $effect(() => {
+      nav?.querySelector(`[data-nav="${activeTab}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+   });
 </script>
 
 <aside class='sidebar'>
@@ -21,7 +30,7 @@
          <p class='sidebar-brandPackage'>tauri-plugin-device-ai-apis</p>
       </div>
 
-      <nav class='sidebar-nav' aria-label='Demo sections'>
+      <nav bind:this={nav} class='sidebar-nav' aria-label='Demo sections'>
          {#each navItems as item (item.id)}
             <button
                type='button'
@@ -232,8 +241,11 @@
          }
 
          // Last, so the brand and the status share the first line. The status is not
-         // focusable, so the tab order is unchanged.
+         // focusable, so the tab order is unchanged. `position: relative` keeps the
+         // screen-reader count inside the scrolling row. Without it the count's absolute
+         // box widens the page, and the Android WebView zooms the whole page out to fit.
          &-nav {
+            position: relative;
             flex: 1 1 100%;
             flex-wrap: nowrap;
             order: 1;
