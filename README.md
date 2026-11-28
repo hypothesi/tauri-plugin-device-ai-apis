@@ -130,7 +130,8 @@ if (capabilities.speechSynthesis.available) {
 ```
 
 **5. Add the [platform requirements](#platform-requirements)** for the targets you ship.
-On macOS, your app's `build.rs` must add the Swift runtime rpath.
+On macOS, the app must be able to find the Swift runtime (see [Linking the Swift runtime
+on macOS](#linking-the-swift-runtime-on-macos)).
 
 ## Cargo features
 
