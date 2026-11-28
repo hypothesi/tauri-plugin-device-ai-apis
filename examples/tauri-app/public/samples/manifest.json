@@ -3,7 +3,7 @@
     {
       "type": "face-detection",
       "file": "face_detection.jpg",
-      "description": "Image of President Barack Obama",
+      "description": "Mona Lisa (Leonardo da Vinci, public domain)",
       "expected": {
         "minFaces": 1
       }
