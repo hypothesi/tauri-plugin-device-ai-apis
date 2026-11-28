@@ -185,11 +185,13 @@
          list-style: none;
       }
 
+      // The name and details move under the status when they would otherwise get a
+      // column too narrow to read.
       &-item {
-         display: grid;
-         grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+         display: flex;
+         flex-wrap: wrap;
          align-items: baseline;
-         gap: var(--space-3);
+         gap: var(--space-2) var(--space-3);
          padding: var(--space-3);
 
          & + & {
@@ -197,7 +199,13 @@
          }
       }
 
+      &-itemStatus {
+         flex: 0 0 6.5rem;
+      }
+
       &-itemBody {
+         flex: 1 1 16rem;
+         min-width: 0;
          display: flex;
          flex-direction: column;
          gap: var(--space-1);

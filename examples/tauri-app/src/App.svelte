@@ -58,14 +58,18 @@
 </div>
 
 <style lang='scss'>
+   // The main column, not the container, fills the window. On a phone the sidebar wraps
+   // above it, and a container height would be shared between both rows, stretching the
+   // navigation bar on short tabs.
    .app {
       display: flex;
       flex-wrap: wrap;
-      min-height: 100dvh;
+      align-content: flex-start;
 
       &-main {
          flex: 999 1 30rem;
          min-width: 0;
+         min-height: 100dvh;
          padding: var(--space-6) var(--space-5);
       }
    }

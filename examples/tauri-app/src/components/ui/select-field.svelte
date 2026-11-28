@@ -38,7 +38,8 @@
       @include control-surface;
 
       width: 100%;
-      min-height: var(--size-control);
+      // WebKit ignores min-height on a native select, so the height is set outright.
+      height: var(--size-control);
       padding: 0 var(--space-2);
 
       &:disabled {

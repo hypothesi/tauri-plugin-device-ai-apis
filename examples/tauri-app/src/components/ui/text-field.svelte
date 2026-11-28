@@ -75,6 +75,10 @@
       &--mono {
          font-family: var(--font-family-mono);
          font-size: var(--font-size-sm);
+
+         @media (pointer: coarse) {
+            font-size: var(--font-size-control);
+         }
       }
    }
 

@@ -15,8 +15,20 @@ html {
 
 body {
    min-height: 100dvh;
+   padding-block-start: env(safe-area-inset-top);
+   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
    margin: 0;
    font-size: var(--font-size-md);
+
+   // Content scrolls under the status bar on phones; this keeps the bar readable.
+   &::before {
+      position: fixed;
+      z-index: 10;
+      inset: 0 0 auto;
+      height: env(safe-area-inset-top);
+      background: var(--color-surface);
+      content: "";
+   }
 }
 
 h1,

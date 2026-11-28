@@ -69,6 +69,7 @@
 
 <style lang='scss'>
    .sidebar {
+      container: sidebar / inline-size;
       flex: 1 1 var(--size-sidebar);
       border-inline-end: 1px solid var(--color-border);
       border-block-end: 1px solid var(--color-border);
@@ -187,6 +188,63 @@
 
       &-runtime {
          color: var(--color-text-muted);
+      }
+   }
+
+   // When the main column wraps below, the sidebar spans the whole width. It then becomes a
+   // compact bar: the brand and status on one line, and the sections in one row that
+   // scrolls sideways, so every tab keeps most of a phone screen for its content.
+   @container sidebar (min-width: 18rem) {
+      .sidebar {
+         &-inner {
+            flex-flow: row wrap;
+            align-items: center;
+            gap: var(--space-2);
+            padding-block: var(--space-2);
+         }
+
+         &-brand {
+            flex: 1 1 auto;
+         }
+
+         &-brandPackage,
+         &-runtime {
+            display: none;
+         }
+
+         &-footer {
+            flex: 0 1 auto;
+            min-width: 0;
+            padding: 0 var(--space-2);
+            margin-top: 0;
+            border-top: 0;
+         }
+
+         &-status {
+            min-width: 0;
+         }
+
+         &-statusText {
+            display: block;
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+         }
+
+         // Last, so the brand and the status share the first line. The status is not
+         // focusable, so the tab order is unchanged.
+         &-nav {
+            flex: 1 1 100%;
+            flex-wrap: nowrap;
+            order: 1;
+            overflow-x: auto;
+            scrollbar-width: none;
+            overscroll-behavior-x: contain;
+         }
+
+         &-navItem {
+            flex: none;
+         }
       }
    }
 </style>

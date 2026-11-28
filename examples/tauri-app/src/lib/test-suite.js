@@ -56,11 +56,11 @@ function fail(details) {
 }
 
 /**
- * Only the macOS implementation transcribes a file. Elsewhere the same call would open
- * the microphone, so the test is skipped there.
+ * Only the macOS and iOS implementations transcribe a file, so the test is skipped
+ * elsewhere. iPadOS reports a Macintosh user agent, so any Apple user agent counts.
  */
 function isFileTranscriptionSupported() {
-   return isTauri() && /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints === 0;
+   return isTauri() && /Macintosh|iPhone|iPad|iPod/.test(navigator.userAgent);
 }
 
 /**
@@ -172,7 +172,7 @@ const SAMPLE_TESTS = {
             if (!isFileTranscriptionSupported()) {
                return {
                   status: "skipped",
-                  details: "File transcription (audioSource) is only implemented on macOS.",
+                  details: "File transcription (audioSource) is only implemented on macOS and iOS.",
                };
             }
 

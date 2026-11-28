@@ -35,7 +35,9 @@
                {@const parts = splitMessage(entry.message)}
                <li class='activity-item'>
                   <time class='activity-time' datetime={entry.time.toISOString()}>{timeFormat.format(entry.time)}</time>
-                  <StatusBadge tone={LEVEL_TONES[entry.level]} label={entry.level} />
+                  <span class='activity-level'>
+                     <StatusBadge tone={LEVEL_TONES[entry.level]} label={entry.level} />
+                  </span>
                   <p class='activity-message'>
                      {#if parts.api}<code class='activity-api'>{parts.api}</code>{/if}
                      {parts.text}
@@ -59,11 +61,13 @@
          list-style: none;
       }
 
+      // The message takes the rest of the line, and moves under the time and level when
+      // that would leave it narrower than a readable column.
       &-item {
-         display: grid;
-         grid-template-columns: auto 5.5rem minmax(0, 1fr);
+         display: flex;
+         flex-wrap: wrap;
          align-items: baseline;
-         gap: var(--space-3);
+         gap: var(--space-1) var(--space-3);
          padding: var(--space-2) 0;
 
          & + & {
@@ -77,7 +81,13 @@
          font-size: var(--font-size-sm);
       }
 
+      &-level {
+         flex: 0 0 5.5rem;
+      }
+
       &-message {
+         flex: 1 1 16rem;
+         min-width: 0;
          overflow-wrap: anywhere;
       }
 

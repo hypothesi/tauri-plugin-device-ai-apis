@@ -11,6 +11,7 @@
    --font-size-lg: 0.9375rem;
    --font-size-xl: 1.125rem;
    --font-size-2xl: 1.375rem;
+   --font-size-control: var(--font-size-md);
 
    --font-weight-regular: 400;
    --font-weight-medium: 500;
@@ -46,6 +47,15 @@
    --duration-normal: 200ms;
    --duration-spin: 800ms;
    --easing-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+// Touch screens need targets of about 44px (Apple HIG); every control derives its height
+// from this token. iOS zooms the page into a focused field whose text is under 16px.
+@media (pointer: coarse) {
+   :root {
+      --font-size-control: 1rem;
+      --size-control: 2.75rem;
+   }
 }
 
 @media (prefers-reduced-motion: reduce) {
