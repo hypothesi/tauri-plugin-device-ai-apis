@@ -18,9 +18,17 @@ For one-time setup, follow `.github/TRUSTED_PUBLISHING_SETUP.md`.
 Before tagging a release, keep these version fields aligned:
 
 1. `package.json`
-2. `Cargo.toml`
-3. `crates/device-ai/Cargo.toml`
-4. The root `device-ai` dependency entry in `Cargo.toml`
+2. `package-lock.json` (`version` and `packages[""].version`)
+3. `examples/tauri-app/package-lock.json` (`packages["../.."].version`)
+4. `Cargo.toml`
+5. `crates/device-ai/Cargo.toml`
+6. The root `device-ai` dependency entry in `Cargo.toml` (an exact pin, `=X.Y.Z`)
+7. The `device-ai = "X.Y.Z"` install snippet in `crates/device-ai/README.md`
+8. A `## [X.Y.Z]` heading in `CHANGELOG.md`
+
+`Cargo.lock` and `examples/tauri-app/src-tauri/Cargo.lock` are committed. Commit them with
+the version bump, because the workflows and `scripts/publish-crate.mjs` run cargo with
+`--locked`.
 
 ## Release steps
 
@@ -32,17 +40,22 @@ Before tagging a release, keep these version fields aligned:
    ```
 
 2. Update the release version in the repository before tagging:
-   * `package.json`
+   * `package.json`, then `npm install --package-lock-only` in the root and in
+     `examples/tauri-app` to update both lockfiles
    * `Cargo.toml`
    * `crates/device-ai/Cargo.toml`
    * the `device-ai` dependency version in `Cargo.toml`
+   * the install snippet in `crates/device-ai/README.md`
+   * a new section in `CHANGELOG.md`
+   * `Cargo.lock` files (run `cargo update --workspace`)
 
 3. Run the release validation and normal quality gates:
 
    ```bash
    npm run release:validate -- vX.Y.Z
    npm run standards
-   cargo test --all-targets --all-features
+   cargo test --locked --workspace --all-targets --all-features
+   npm test
    npm run build
    cd examples/tauri-app && npm ci && npm run build
    cd ../..
@@ -70,12 +83,19 @@ Before tagging a release, keep these version fields aligned:
 1. The tag name must match `v*`.
 2. The tag must be annotated, not lightweight.
 3. GitHub must verify the tag signature.
-4. The tag version must match all committed manifest versions.
-5. `npm run standards`, `cargo test --all-targets --all-features`, `npm run build`, the
-   example app build, and cargo package checks must all pass.
-6. `device-ai` publishes before `tauri-plugin-device-ai-apis`.
-7. npm publish uses Trusted Publishing with provenance.
-8. A GitHub release is created only after publish succeeds.
+4. The tag version must match every file listed under "Files that must stay in sync".
+5. `npm run standards` (Rust lint, `oxlint`, `tsc`), `cargo test --locked --workspace
+   --all-targets --all-features`, `npm test`, `npm run build`, the example app build, and
+   cargo package checks must all pass.
+6. The `platform-builds` job, which calls `build-platforms.yml` for the tagged commit, must
+   pass. It lints and tests on macOS (with the Swift bridge required to compile), checks
+   Linux, Windows, and Android Rust targets, builds the Android Kotlin plugin, and builds the
+   iOS Swift plugin. Publishing needs both `verify-release` and `platform-builds`.
+7. `device-ai` publishes before `tauri-plugin-device-ai-apis`. The crates.io steps retry
+   only while a freshly published dependency is missing from the crates.io index, and stop
+   at once on any other failure. A yanked version stops the release.
+8. npm publish uses Trusted Publishing with provenance.
+9. A GitHub release is created only after publish succeeds.
 
 If any check fails, publish is skipped and the workflow fails.
 

@@ -12,6 +12,8 @@ const rootDir = path.dirname(fileURLToPath(new URL('../package.json', import.met
    PUBLISH_ATTEMPTS = 10,
    RETRY_DELAY_MS = 30000,
    NOT_PUBLISHED_STATUS = 404,
+   // Cargo prints one of these while a dependency published moments ago is not in the index yet.
+   DEPENDENCY_NOT_INDEXED_PATTERN = /no matching package named|failed to select a version for the requirement/u,
    USER_AGENT = 'tauri-plugin-device-ai-apis-release';
 
 function extractCargoVersion(relativePath) {
@@ -39,13 +41,30 @@ async function isPublished(crateName, version) {
       throw new Error(`crates.io returned ${response.status} while checking ${crateName} ${version}.`);
    }
 
+   const body = await response.json();
+
+   // crates.io keeps answering 200 for a yanked version, but it cannot be installed from a new lockfile.
+   if (body.version?.yanked) {
+      throw new Error(`${crateName} ${version} is on crates.io but yanked. Bump the version instead of republishing.`);
+   }
+
    return true;
 }
 
 function runCargoPublish(crateName) {
-   const result = spawnSync('cargo', [ 'publish', '--locked', '-p', crateName ], { stdio: 'inherit' });
+   const result = spawnSync('cargo', [ 'publish', '--locked', '-p', crateName ], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: [ 'inherit', 'inherit', 'pipe' ],
+   });
 
-   return result.status === 0;
+   if (result.error) {
+      throw new Error(`Could not run cargo: ${result.error.message}`);
+   }
+
+   process.stderr.write(result.stderr);
+
+   return { succeeded: result.status === 0, isDependencyPending: DEPENDENCY_NOT_INDEXED_PATTERN.test(result.stderr) };
 }
 
 function wait(durationMS) {
@@ -72,14 +91,20 @@ async function main() {
          return;
       }
 
-      if (runCargoPublish(crateName)) {
+      const { succeeded, isDependencyPending } = runCargoPublish(crateName);
+
+      if (succeeded) {
          console.log(`Published ${crateName} ${version}.`);
          return;
       }
 
+      if (!isDependencyPending) {
+         throw new Error(`cargo publish failed for ${crateName} ${version}. See the cargo output above.`);
+      }
+
       if (attempt < PUBLISH_ATTEMPTS) {
-         console.log(`Publish attempt ${attempt} for ${crateName} failed. A dependency may still be`
-            + ' propagating through the crates.io index. Retrying in 30 seconds.');
+         console.log(`Publish attempt ${attempt} for ${crateName} failed because a dependency is not in the`
+            + ` crates.io index yet. Retrying in ${RETRY_DELAY_MS / 1000} seconds.`);
          await wait(RETRY_DELAY_MS);
       }
    }

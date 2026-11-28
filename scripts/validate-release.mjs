@@ -45,7 +45,8 @@ function extractDeviceAiDependencyVersion() {
       throw new Error(`The device-ai dependency in ${filePath} must point at crates/device-ai.`);
    }
 
-   const versionMatch = dependencyLine.match(/version = "([^"]+)"/);
+   // The dependency may be an exact pin ("=0.3.0"); compare the version without the operator.
+   const versionMatch = dependencyLine.match(/version = "=?([^"]+)"/);
 
    if (!versionMatch) {
       throw new Error(`The device-ai dependency in ${filePath} must declare a version.`);
@@ -64,6 +65,25 @@ function extractCargoRepository(relativePath) {
    }
 
    return match[1];
+}
+
+function extractInstallSnippetVersion(relativePath) {
+   const filePath = path.join(rootDir, relativePath),
+      content = readText(relativePath),
+      match = content.match(/^device-ai = "([^"]+)"/mu);
+
+   if (!match) {
+      throw new Error(`Could not find a \`device-ai = "x.y.z"\` install snippet in ${filePath}.`);
+   }
+
+   return match[1];
+}
+
+function hasChangelogHeading(version) {
+   const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'),
+      headingPattern = new RegExp(`^## \\[${escapedVersion}\\]`, 'mu');
+
+   return headingPattern.test(readText('CHANGELOG.md'));
 }
 
 function normalizeRepositoryURL(repositoryURL) {
@@ -92,6 +112,10 @@ function main() {
       pluginCargoVersion = extractCargoVersion('Cargo.toml'),
       deviceAiVersion = extractCargoVersion(path.join('crates', 'device-ai', 'Cargo.toml')),
       deviceAiDependencyVersion = extractDeviceAiDependencyVersion(),
+      deviceAiRepositoryURL = extractCargoRepository(path.join('crates', 'device-ai', 'Cargo.toml')),
+      lockfile = readJson('package-lock.json'),
+      exampleLockfile = readJson(path.join('examples', 'tauri-app', 'package-lock.json')),
+      installSnippetVersion = extractInstallSnippetVersion(path.join('crates', 'device-ai', 'README.md')),
       tagVersion = normalizeTagVersion(process.argv[2]),
       mismatches = [];
 
@@ -120,6 +144,39 @@ function main() {
    } else if (normalizeRepositoryURL(packageRepositoryURL) !== normalizeRepositoryURL(cargoRepositoryURL)) {
       mismatches.push(
          `package.json repository ${packageRepositoryURL} does not match Cargo.toml repository ${cargoRepositoryURL}.`,
+      );
+   }
+
+   if (normalizeRepositoryURL(deviceAiRepositoryURL) !== normalizeRepositoryURL(cargoRepositoryURL)) {
+      mismatches.push(
+         `crates/device-ai/Cargo.toml repository ${deviceAiRepositoryURL} does not match Cargo.toml repository ${cargoRepositoryURL}.`,
+      );
+   }
+
+   if (lockfile.version !== packageVersion) {
+      mismatches.push(`package-lock.json version ${lockfile.version} does not match package.json version ${packageVersion}.`);
+   }
+
+   if (lockfile.packages?.['']?.version !== packageVersion) {
+      mismatches.push(
+         `package-lock.json packages[""] version ${lockfile.packages?.['']?.version} does not match package.json version ${packageVersion}.`,
+      );
+   }
+
+   if (exampleLockfile.packages?.['../..']?.version !== packageVersion) {
+      mismatches.push(
+         `examples/tauri-app/package-lock.json packages["../.."] version ${exampleLockfile.packages?.['../..']?.version}`
+         + ` does not match package.json version ${packageVersion}.`,
+      );
+   }
+
+   if (!hasChangelogHeading(packageVersion)) {
+      mismatches.push(`CHANGELOG.md has no "## [${packageVersion}]" heading.`);
+   }
+
+   if (installSnippetVersion !== packageVersion) {
+      mismatches.push(
+         `crates/device-ai/README.md install snippet uses device-ai ${installSnippetVersion}, but the release is ${packageVersion}.`,
       );
    }
 
