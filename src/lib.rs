@@ -15,17 +15,21 @@
 //!
 //! ## Platform Support
 //!
-//! | Feature | macOS | iOS | Android | Windows | Web |
-//! |---------|-------|-----|---------|---------|-----|
-//! | Speech Recognition | ✓ | ✓ | ✓ | ✓ | ✓ |
-//! | Speech Synthesis | ✓ | ✓ | ✓ | ✓ | ✓ |
-//! | Text Recognition | ✓ | ✓ | ✓ | ✓ | ✗ |
-//! | Barcode Detection | ✓ | ✓ | ✓ | ✗ | △ |
-//! | Face Detection | ✓ | ✓ | ✓ | ✗ | ✗ |
-//! | Language Model | ✓† | ✓† | ✗ | ✗ | ✗ |
+//! | Feature                        | macOS | iOS  | Android | Windows | Web     |
+//! |--------------------------------|-------|------|---------|---------|---------|
+//! | Speech recognition             | Yes   | Yes  | Yes     | Yes     | Partial |
+//! | Streaming speech recognition   | Yes   | Yes  | No      | No      | Partial |
+//! | Speech synthesis               | Yes   | Yes  | Yes     | Yes     | Yes     |
+//! | Text recognition (OCR)         | Yes   | Yes  | Yes     | Yes     | No      |
+//! | Barcode detection              | Yes   | Yes  | Yes     | No      | Partial |
+//! | Face detection                 | Yes   | Yes  | Yes     | No      | No      |
+//! | Image classification           | Yes   | Yes  | Yes     | No      | No      |
+//! | Language identification        | Yes   | Yes  | Yes     | No      | No      |
+//! | Translation                    | 26+   | 26+  | No      | No      | No      |
+//! | Language model                 | 26+   | 26+  | No      | No      | No      |
 //!
-//! Legend: ✓ = Available, ✗ = Not available, △ = Partial support,
-//! † = Requires macOS 26+ / iOS 26+
+//! "26+" requires macOS 26 or iOS 26. "Partial" means the browser fallback works only
+//! where the browser implements the Web Speech API or the Barcode Detection API.
 
 use tauri::{
     plugin::{Builder, TauriPlugin},
@@ -40,10 +44,8 @@ mod desktop;
 mod mobile;
 
 mod commands;
+#[cfg(any(mobile, test))]
 mod error;
-mod models;
-
-pub use error::{Error, Result};
 
 #[cfg(desktop)]
 use desktop::DeviceAiApis;

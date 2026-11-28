@@ -1,8 +1,6 @@
+use device_ai::*;
 use serde::de::DeserializeOwned;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
-
-use crate::models::*;
-use crate::{DeviceAi, Error};
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
@@ -23,8 +21,8 @@ pub struct DeviceAiApis<R: Runtime> {
 
 impl<R: Runtime> DeviceAiApis<R> {
     /// Get platform capabilities.
-    pub fn get_capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+    pub fn get_capabilities(&self) -> crate::Result<Capabilities> {
+        Ok(self.inner.capabilities())
     }
 
     /// Perform one-shot speech recognition.

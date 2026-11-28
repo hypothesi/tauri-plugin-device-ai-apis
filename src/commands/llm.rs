@@ -1,20 +1,25 @@
 //! Language model Tauri commands.
 
+use device_ai::{
+    LlmAvailability, LlmGenerateOptions, LlmGenerateResult, LlmModelInfo, LlmRewriteOptions,
+    LlmRewriteResult, LlmSessionId, LlmSessionOptions, LlmStreamEvent, LlmSummarizeOptions,
+    LlmSummarizeResult,
+};
 use tauri::{command, ipc::Channel, AppHandle, Runtime};
 
-use crate::models::*;
-use crate::{DeviceAiApisExt, Result};
+use super::run_blocking;
+use crate::Result;
 
 /// Check if on-device language model is available.
 #[command]
 pub async fn llm_check_availability<R: Runtime>(app: AppHandle<R>) -> Result<LlmAvailability> {
-    app.device_ai_apis().llm_check_availability()
+    run_blocking(app, |api| api.llm_check_availability()).await
 }
 
 /// Get language model information.
 #[command]
 pub async fn llm_get_model_info<R: Runtime>(app: AppHandle<R>) -> Result<LlmModelInfo> {
-    app.device_ai_apis().llm_get_model_info()
+    run_blocking(app, |api| api.llm_get_model_info()).await
 }
 
 /// Generate text using the on-device language model.
@@ -23,7 +28,7 @@ pub async fn llm_generate<R: Runtime>(
     app: AppHandle<R>,
     options: LlmGenerateOptions,
 ) -> Result<LlmGenerateResult> {
-    app.device_ai_apis().llm_generate(options)
+    run_blocking(app, move |api| api.llm_generate(options)).await
 }
 
 /// Stream text generation from the on-device language model.
@@ -33,7 +38,7 @@ pub async fn llm_generate_stream<R: Runtime>(
     options: LlmGenerateOptions,
     on_event: Channel<LlmStreamEvent>,
 ) -> Result<()> {
-    app.device_ai_apis().llm_generate_stream(options, on_event)
+    run_blocking(app, move |api| api.llm_generate_stream(options, on_event)).await
 }
 
 /// Create a multi-turn language model session.
@@ -43,7 +48,7 @@ pub async fn llm_create_session<R: Runtime>(
     options: Option<LlmSessionOptions>,
 ) -> Result<LlmSessionId> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().llm_create_session(options)
+    run_blocking(app, move |api| api.llm_create_session(options)).await
 }
 
 /// Send a message in a language model session.
@@ -53,7 +58,7 @@ pub async fn llm_session_send<R: Runtime>(
     session_id: LlmSessionId,
     message: String,
 ) -> Result<LlmGenerateResult> {
-    app.device_ai_apis().llm_session_send(session_id, message)
+    run_blocking(app, move |api| api.llm_session_send(session_id, message)).await
 }
 
 /// Stream a response in a language model session.
@@ -64,8 +69,10 @@ pub async fn llm_session_send_stream<R: Runtime>(
     message: String,
     on_event: Channel<LlmStreamEvent>,
 ) -> Result<()> {
-    app.device_ai_apis()
-        .llm_session_send_stream(session_id, message, on_event)
+    run_blocking(app, move |api| {
+        api.llm_session_send_stream(session_id, message, on_event)
+    })
+    .await
 }
 
 /// Destroy a language model session.
@@ -74,7 +81,7 @@ pub async fn llm_destroy_session<R: Runtime>(
     app: AppHandle<R>,
     session_id: LlmSessionId,
 ) -> Result<()> {
-    app.device_ai_apis().llm_destroy_session(session_id)
+    run_blocking(app, move |api| api.llm_destroy_session(session_id)).await
 }
 
 /// Summarize text using the on-device language model.
@@ -83,7 +90,7 @@ pub async fn llm_summarize<R: Runtime>(
     app: AppHandle<R>,
     options: LlmSummarizeOptions,
 ) -> Result<LlmSummarizeResult> {
-    app.device_ai_apis().llm_summarize(options)
+    run_blocking(app, move |api| api.llm_summarize(options)).await
 }
 
 /// Rewrite text using the on-device language model.
@@ -92,5 +99,5 @@ pub async fn llm_rewrite<R: Runtime>(
     app: AppHandle<R>,
     options: LlmRewriteOptions,
 ) -> Result<LlmRewriteResult> {
-    app.device_ai_apis().llm_rewrite(options)
+    run_blocking(app, move |api| api.llm_rewrite(options)).await
 }

@@ -1,11 +1,10 @@
 //! Speech-related Tauri commands.
 
+use device_ai::{RecognitionOptions, RecognitionResult, SpeechSessionId, SynthesisOptions, Voice};
 use tauri::{command, AppHandle, Runtime};
 
-use crate::models::{
-    RecognitionOptions, RecognitionResult, SpeechSessionId, SynthesisOptions, Voice,
-};
-use crate::{DeviceAiApisExt, Result};
+use super::run_blocking;
+use crate::Result;
 
 /// Perform one-shot speech recognition.
 #[command]
@@ -14,7 +13,7 @@ pub async fn speech_recognize<R: Runtime>(
     options: Option<RecognitionOptions>,
 ) -> Result<RecognitionResult> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().speech_recognize(options)
+    run_blocking(app, move |api| api.speech_recognize(options)).await
 }
 
 /// Start streaming speech recognition.
@@ -24,7 +23,7 @@ pub async fn speech_recognize_start<R: Runtime>(
     options: Option<RecognitionOptions>,
 ) -> Result<SpeechSessionId> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().speech_recognize_start(options)
+    run_blocking(app, move |api| api.speech_recognize_start(options)).await
 }
 
 /// Stop streaming speech recognition.
@@ -33,7 +32,7 @@ pub async fn speech_recognize_stop<R: Runtime>(
     app: AppHandle<R>,
     session_id: SpeechSessionId,
 ) -> Result<RecognitionResult> {
-    app.device_ai_apis().speech_recognize_stop(session_id)
+    run_blocking(app, move |api| api.speech_recognize_stop(session_id)).await
 }
 
 /// Synthesize and speak text.
@@ -44,11 +43,11 @@ pub async fn speech_synthesize<R: Runtime>(
     options: Option<SynthesisOptions>,
 ) -> Result<()> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().speech_synthesize(&text, options)
+    run_blocking(app, move |api| api.speech_synthesize(&text, options)).await
 }
 
 /// Get available voices for speech synthesis.
 #[command]
 pub async fn speech_get_voices<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Voice>> {
-    app.device_ai_apis().speech_get_voices()
+    run_blocking(app, |api| api.speech_get_voices()).await
 }

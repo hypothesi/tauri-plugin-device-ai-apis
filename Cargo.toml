@@ -2,21 +2,35 @@
 name = "tauri-plugin-device-ai-apis"
 version = "0.3.0"
 authors = ["Hypothesi"]
-description = "A Tauri plugin for cross-platform device AI capabilities including speech, vision, and text processing"
+description = "A Tauri plugin for cross-platform on-device AI: speech, vision, language identification, translation, and language models"
 edition = "2021"
 rust-version = "1.89.0"
 exclude = [
    "/.beads",
+   "/.cargo",
+   "/.editorconfig",
    "/.github",
    "/.husky",
    "/android/.gradle",
+   "/android/src/androidTest",
+   "/android/src/test",
    "/dist-js",
    "/examples",
    "/guest-js",
    "/node_modules",
+   "/scripts",
+   "/tests/guest-js",
    "/AGENTS.md",
    "/CLAUDE.md",
+   "/PRODUCT.md",
+   "/RELEASING.md",
    "/ai.json",
+   "/package.json",
+   "/package-lock.json",
+   "/rollup.config.js",
+   "/rust-toolchain.toml",
+   "/tsconfig.json",
+   "/vitest.config.ts",
    "/workflows-README.md",
 ]
 links = "tauri-plugin-device-ai-apis"
@@ -30,8 +44,9 @@ members = ["crates/device-ai"]
 
 [dependencies]
 tauri = { version = "=2.11.6" }
-device-ai = { version = "0.3.0", path = "crates/device-ai" }
+device-ai = { version = "=0.3.0", path = "crates/device-ai" }
 serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
 
 [build-dependencies]
 tauri-plugin = { version = "=2.6.3", features = ["build"] }

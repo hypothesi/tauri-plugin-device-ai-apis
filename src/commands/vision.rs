@@ -1,12 +1,13 @@
 //! Vision-related Tauri commands.
 
-use tauri::{command, AppHandle, Runtime};
-
-use crate::models::{
+use device_ai::{
     Barcode, BarcodeOptions, Classification, ClassificationOptions, Face, FaceOptions, ImageSource,
     OcrOptions, TextRecognitionResult,
 };
-use crate::{DeviceAiApisExt, Result};
+use tauri::{command, AppHandle, Runtime};
+
+use super::run_blocking;
+use crate::Result;
 
 /// Recognize text in an image (OCR).
 #[command]
@@ -16,7 +17,7 @@ pub async fn vision_recognize_text<R: Runtime>(
     options: Option<OcrOptions>,
 ) -> Result<TextRecognitionResult> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().vision_recognize_text(image, options)
+    run_blocking(app, move |api| api.vision_recognize_text(image, options)).await
 }
 
 /// Detect barcodes in an image.
@@ -27,7 +28,7 @@ pub async fn vision_detect_barcodes<R: Runtime>(
     options: Option<BarcodeOptions>,
 ) -> Result<Vec<Barcode>> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().vision_detect_barcodes(image, options)
+    run_blocking(app, move |api| api.vision_detect_barcodes(image, options)).await
 }
 
 /// Detect faces in an image.
@@ -38,7 +39,7 @@ pub async fn vision_detect_faces<R: Runtime>(
     options: Option<FaceOptions>,
 ) -> Result<Vec<Face>> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().vision_detect_faces(image, options)
+    run_blocking(app, move |api| api.vision_detect_faces(image, options)).await
 }
 
 /// Classify an image.
@@ -49,5 +50,5 @@ pub async fn vision_classify_image<R: Runtime>(
     options: Option<ClassificationOptions>,
 ) -> Result<Vec<Classification>> {
     let options = options.unwrap_or_default();
-    app.device_ai_apis().vision_classify_image(image, options)
+    run_blocking(app, move |api| api.vision_classify_image(image, options)).await
 }

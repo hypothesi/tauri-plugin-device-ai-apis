@@ -1,21 +1,23 @@
-use serde::de::DeserializeOwned;
+use device_ai::*;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use tauri::{
-    plugin::{PluginApi, PluginHandle},
-    AppHandle, Runtime,
+    ipc::Channel,
+    plugin::{mobile::PluginInvokeError, PluginApi, PluginHandle},
+    AppHandle, Emitter, Runtime,
 };
 
-use crate::models::*;
+use crate::error::from_native_rejection;
 
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_device_ai_apis);
 
 // initializes the Kotlin or Swift plugin classes
 pub fn init<R: Runtime, C: DeserializeOwned>(
-    _app: &AppHandle<R>,
+    app: &AppHandle<R>,
     api: PluginApi<R, C>,
 ) -> crate::Result<DeviceAiApis<R>> {
     // register_*_plugin returns PluginInvokeError, which is not directly
-    // convertible into device_ai::Error — apply the shared mapper.
+    // convertible into device_ai::Error, so apply the shared mapper.
     #[cfg(target_os = "android")]
     let handle = api
         .register_android_plugin("com.hypothesi.device_ai_apis", "DeviceAiPlugin")
@@ -24,14 +26,41 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     let handle = api
         .register_ios_plugin(init_plugin_device_ai_apis)
         .map_err(mobile_invoke_error)?;
-    Ok(DeviceAiApis(handle))
+    Ok(DeviceAiApis {
+        handle,
+        app: app.clone(),
+    })
 }
 
 /// Access to the device-ai-apis APIs on mobile platforms.
-pub struct DeviceAiApis<R: Runtime>(PluginHandle<R>);
+pub struct DeviceAiApis<R: Runtime> {
+    handle: PluginHandle<R>,
+    app: AppHandle<R>,
+}
 
-fn mobile_invoke_error(error: tauri::plugin::mobile::PluginInvokeError) -> crate::Error {
-    crate::Error::Platform(error.to_string())
+fn mobile_invoke_error(error: PluginInvokeError) -> Error {
+    match error {
+        PluginInvokeError::InvokeRejected(response) => {
+            from_native_rejection(response.code.as_deref(), response.message)
+        }
+        error => Error::Platform(error.to_string()),
+    }
+}
+
+#[cfg(target_os = "android")]
+const LLM_UNAVAILABLE_ON_ANDROID: &str = "No on-device language model is available on Android";
+
+// Forwards each native stream message to the JavaScript channel. A message that does not
+// parse becomes an error event so the caller is not left waiting for a `done` event.
+fn llm_stream_relay(on_event: Channel<LlmStreamEvent>) -> Channel<LlmStreamEvent> {
+    Channel::new(move |body| {
+        let event = body
+            .deserialize::<LlmStreamEvent>()
+            .unwrap_or_else(|error| LlmStreamEvent::Error {
+                message: format!("Invalid stream event from the native plugin: {error}"),
+            });
+        on_event.send(event)
+    })
 }
 
 impl<R: Runtime> DeviceAiApis<R> {
@@ -39,37 +68,11 @@ impl<R: Runtime> DeviceAiApis<R> {
     // Capabilities
     // =========================================================================
 
-    /// Get the AI capabilities available on this mobile platform.
-    ///
-    /// Mirrors the plugin's documented feature matrix for iOS/Android: the
-    /// Kotlin/Swift bridge implements speech recognition, synthesis, OCR,
-    /// barcode/face/image classification, and language identification.
-    /// Translation is not implemented upstream. Language model is gated per-OS
-    /// below (iOS 26+ only). These are static; if a specific device lacks a
-    /// feature, the corresponding call returns an error at runtime and the
-    /// caller is expected to fall back.
-    pub fn get_capabilities(&self) -> Capabilities {
-        Capabilities {
-            speech_recognition: FeatureStatus::available_on_device(true),
-            speech_synthesis: FeatureStatus::available_on_device(false),
-            text_recognition: FeatureStatus::available_on_device(false),
-            barcode_detection: FeatureStatus::available_on_device(false),
-            face_detection: FeatureStatus::available_on_device(false),
-            image_classification: FeatureStatus::available_on_device(false),
-            language_identification: FeatureStatus::available_on_device(false),
-            translation: FeatureStatus::unavailable(),
-            #[allow(clippy::needless_update)] // Android leaves LLM unavailable
-            language_model: {
-                #[cfg(target_os = "ios")]
-                {
-                    FeatureStatus::available_on_device(false)
-                }
-                #[cfg(not(target_os = "ios"))]
-                {
-                    FeatureStatus::unavailable()
-                }
-            },
-        }
+    /// Get the AI capabilities that the native plugin detects on this device.
+    pub fn get_capabilities(&self) -> crate::Result<Capabilities> {
+        self.handle
+            .run_mobile_plugin("getCapabilities", ())
+            .map_err(mobile_invoke_error)
     }
 
     // =========================================================================
@@ -86,7 +89,7 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             options: RecognitionOptions,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("speechRecognize", Args { options })
             .map_err(mobile_invoke_error)
     }
@@ -100,9 +103,21 @@ impl<R: Runtime> DeviceAiApis<R> {
         #[serde(rename_all = "camelCase")]
         struct Args {
             options: RecognitionOptions,
+            on_transcript: Channel<SpeechTranscriptEvent>,
         }
-        self.0
-            .run_mobile_plugin("speechRecognizeStart", Args { options })
+        let app = self.app.clone();
+        let on_transcript = Channel::new(move |body| {
+            let event = body.deserialize::<SpeechTranscriptEvent>()?;
+            app.emit("plugin:device-ai-apis:speech-transcript", &event)
+        });
+        self.handle
+            .run_mobile_plugin(
+                "speechRecognizeStart",
+                Args {
+                    options,
+                    on_transcript,
+                },
+            )
             .map_err(mobile_invoke_error)
     }
 
@@ -116,7 +131,7 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             session_id: SpeechSessionId,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("speechRecognizeStop", Args { session_id })
             .map_err(mobile_invoke_error)
     }
@@ -133,14 +148,15 @@ impl<R: Runtime> DeviceAiApis<R> {
             text: &'a str,
             options: SynthesisOptions,
         }
-        self.0
-            .run_mobile_plugin("speechSynthesize", Args { text, options })
+        self.handle
+            .run_mobile_plugin::<IgnoredAny>("speechSynthesize", Args { text, options })
+            .map(|_| ())
             .map_err(mobile_invoke_error)
     }
 
     /// Get available voices for speech synthesis.
     pub fn speech_get_voices(&self) -> crate::Result<Vec<Voice>> {
-        self.0
+        self.handle
             .run_mobile_plugin("speechGetVoices", ())
             .map_err(mobile_invoke_error)
     }
@@ -161,7 +177,7 @@ impl<R: Runtime> DeviceAiApis<R> {
             image: ImageSource,
             options: OcrOptions,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("visionRecognizeText", Args { image, options })
             .map_err(mobile_invoke_error)
     }
@@ -182,7 +198,7 @@ impl<R: Runtime> DeviceAiApis<R> {
             image: ImageSource,
             options: BarcodeOptions,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("visionDetectBarcodes", Args { image, options })
             .map_err(mobile_invoke_error)
     }
@@ -203,7 +219,7 @@ impl<R: Runtime> DeviceAiApis<R> {
             image: ImageSource,
             options: FaceOptions,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("visionDetectFaces", Args { image, options })
             .map_err(mobile_invoke_error)
     }
@@ -224,7 +240,7 @@ impl<R: Runtime> DeviceAiApis<R> {
             image: ImageSource,
             options: ClassificationOptions,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("visionClassifyImage", Args { image, options })
             .map_err(mobile_invoke_error)
     }
@@ -239,7 +255,7 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args<'a> {
             text: &'a str,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("textIdentifyLanguage", Args { text })
             .map_err(mobile_invoke_error)
     }
@@ -255,7 +271,7 @@ impl<R: Runtime> DeviceAiApis<R> {
             from: &'a str,
             to: &'a str,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("textCheckTranslationAvailability", Args { from, to })
             .map_err(mobile_invoke_error)
     }
@@ -268,7 +284,7 @@ impl<R: Runtime> DeviceAiApis<R> {
             from: &'a str,
             to: &'a str,
         }
-        self.0
+        self.handle
             .run_mobile_plugin("textTranslate", Args { text, from, to })
             .map_err(mobile_invoke_error)
     }
@@ -279,16 +295,22 @@ impl<R: Runtime> DeviceAiApis<R> {
 
     /// Check if on-device language model is available.
     pub fn llm_check_availability(&self) -> crate::Result<LlmAvailability> {
-        self.0
-            .run_mobile_plugin("llmCheckAvailability", ())
-            .map_err(mobile_invoke_error)
+        #[cfg(target_os = "android")]
+        {
+            Ok(LlmAvailability {
+                available: false,
+                reason: Some(LLM_UNAVAILABLE_ON_ANDROID.to_string()),
+            })
+        }
+        #[cfg(target_os = "ios")]
+        {
+            self.run_llm_plugin("llmCheckAvailability", ())
+        }
     }
 
     /// Get language model information.
     pub fn llm_get_model_info(&self) -> crate::Result<LlmModelInfo> {
-        self.0
-            .run_mobile_plugin("llmGetModelInfo", ())
-            .map_err(mobile_invoke_error)
+        self.run_llm_plugin("llmGetModelInfo", ())
     }
 
     /// Generate text using the on-device language model.
@@ -298,29 +320,29 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             options: LlmGenerateOptions,
         }
-        self.0
-            .run_mobile_plugin("llmGenerate", Args { options })
-            .map_err(mobile_invoke_error)
+        self.run_llm_plugin("llmGenerate", Args { options })
     }
 
-    /// Stream text generation (falls back to non-streaming on mobile).
+    /// Stream text generation from the on-device language model.
     pub fn llm_generate_stream(
         &self,
         options: LlmGenerateOptions,
-        channel: tauri::ipc::Channel<LlmStreamEvent>,
+        on_event: Channel<LlmStreamEvent>,
     ) -> crate::Result<()> {
-        // Mobile doesn't support Channel via run_mobile_plugin, so we fall back to
-        // non-streaming: generate the full result and send it as a single Done event.
-        let result = self.llm_generate(options)?;
-        for tool_call in result.tool_calls {
-            let _ = channel.send(LlmStreamEvent::ToolCall { tool_call });
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            options: LlmGenerateOptions,
+            on_event: Channel<LlmStreamEvent>,
         }
-        let _ = channel.send(LlmStreamEvent::Done {
-            content: result.content,
-            finish_reason: result.finish_reason,
-            usage: result.usage,
-        });
-        Ok(())
+        self.run_llm_plugin::<IgnoredAny>(
+            "llmGenerateStream",
+            Args {
+                options,
+                on_event: llm_stream_relay(on_event),
+            },
+        )
+        .map(|_| ())
     }
 
     /// Create a multi-turn language model session.
@@ -330,9 +352,7 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             options: LlmSessionOptions,
         }
-        self.0
-            .run_mobile_plugin("llmCreateSession", Args { options })
-            .map_err(mobile_invoke_error)
+        self.run_llm_plugin("llmCreateSession", Args { options })
     }
 
     /// Send a message in a language model session.
@@ -347,32 +367,38 @@ impl<R: Runtime> DeviceAiApis<R> {
             session_id: LlmSessionId,
             message: String,
         }
-        self.0
-            .run_mobile_plugin(
-                "llmSessionSend",
-                Args {
-                    session_id,
-                    message,
-                },
-            )
-            .map_err(mobile_invoke_error)
+        self.run_llm_plugin(
+            "llmSessionSend",
+            Args {
+                session_id,
+                message,
+            },
+        )
     }
 
-    /// Stream a response in a language model session (falls back to non-streaming on
-    /// mobile).
+    /// Stream a response in a language model session.
     pub fn llm_session_send_stream(
         &self,
         session_id: LlmSessionId,
         message: String,
-        channel: tauri::ipc::Channel<LlmStreamEvent>,
+        on_event: Channel<LlmStreamEvent>,
     ) -> crate::Result<()> {
-        let result = self.llm_session_send(session_id, message)?;
-        let _ = channel.send(LlmStreamEvent::Done {
-            content: result.content,
-            finish_reason: result.finish_reason,
-            usage: result.usage,
-        });
-        Ok(())
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            session_id: LlmSessionId,
+            message: String,
+            on_event: Channel<LlmStreamEvent>,
+        }
+        self.run_llm_plugin::<IgnoredAny>(
+            "llmSessionSendStream",
+            Args {
+                session_id,
+                message,
+                on_event: llm_stream_relay(on_event),
+            },
+        )
+        .map(|_| ())
     }
 
     /// Destroy a language model session.
@@ -382,9 +408,8 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             session_id: LlmSessionId,
         }
-        self.0
-            .run_mobile_plugin("llmDestroySession", Args { session_id })
-            .map_err(mobile_invoke_error)
+        self.run_llm_plugin::<IgnoredAny>("llmDestroySession", Args { session_id })
+            .map(|_| ())
     }
 
     /// Summarize text using the on-device language model.
@@ -394,9 +419,7 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             options: LlmSummarizeOptions,
         }
-        self.0
-            .run_mobile_plugin("llmSummarize", Args { options })
-            .map_err(mobile_invoke_error)
+        self.run_llm_plugin("llmSummarize", Args { options })
     }
 
     /// Rewrite text using the on-device language model.
@@ -406,8 +429,29 @@ impl<R: Runtime> DeviceAiApis<R> {
         struct Args {
             options: LlmRewriteOptions,
         }
-        self.0
-            .run_mobile_plugin("llmRewrite", Args { options })
+        self.run_llm_plugin("llmRewrite", Args { options })
+    }
+
+    // The Kotlin plugin has no language model commands.
+    #[cfg(target_os = "android")]
+    fn run_llm_plugin<T: DeserializeOwned>(
+        &self,
+        _command: &str,
+        _payload: impl serde::Serialize,
+    ) -> crate::Result<T> {
+        Err(Error::LlmNotAvailable {
+            reason: LLM_UNAVAILABLE_ON_ANDROID.to_string(),
+        })
+    }
+
+    #[cfg(target_os = "ios")]
+    fn run_llm_plugin<T: DeserializeOwned>(
+        &self,
+        command: &str,
+        payload: impl serde::Serialize,
+    ) -> crate::Result<T> {
+        self.handle
+            .run_mobile_plugin(command, payload)
             .map_err(mobile_invoke_error)
     }
 }
