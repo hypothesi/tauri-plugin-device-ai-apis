@@ -1259,18 +1259,6 @@ private enum BuiltInToolKind: String {
     case readClipboard = "read_clipboard"
     case deviceInfo = "device_info"
 
-    init?(alias: String) {
-        switch alias.lowercased() {
-        case "ocr", "perception.ocr": self = .ocr
-        case "barcode", "perception.barcode": self = .barcode
-        case "identify_language", "language_id": self = .identifyLanguage
-        case "current_datetime", "datetime": self = .currentDatetime
-        case "read_clipboard", "clipboard": self = .readClipboard
-        case "device_info", "system_info": self = .deviceInfo
-        default: return nil
-        }
-    }
-
     var readsImages: Bool {
         return self == .ocr || self == .barcode
     }
@@ -1287,7 +1275,7 @@ private func resolveTools(_ tools: [ToolArgs]?, toolChoice: String?, imageCount:
     var resolved: [ResolvedTool] = []
 
     for tool in tools ?? [] {
-        guard let kind = BuiltInToolKind(alias: tool.type) else {
+        guard let kind = BuiltInToolKind(rawValue: tool.type) else {
             throw invalidArguments(
                 "Unknown tool type '\(tool.type)'. The tool types are ocr, barcode, identify_language, "
                     + "current_datetime, read_clipboard and device_info.",
@@ -1640,12 +1628,12 @@ private func buildTools(
 
 @available(iOS 26.0, *)
 private func makeSystemLanguageModel(modelTarget: String?, useCase: String?) throws -> SystemLanguageModel {
-    var isContentTagging = useCase?.lowercased() == "contenttagging"
+    var isContentTagging = useCase == "contentTagging"
 
-    switch modelTarget?.lowercased() {
+    switch modelTarget {
     case nil, "system":
         break
-    case "content-tagging", "contenttagging":
+    case "content-tagging":
         isContentTagging = true
     case let other?:
         throw invalidArguments("Unknown model target '\(other)'. Use 'system' or 'content-tagging'.")
