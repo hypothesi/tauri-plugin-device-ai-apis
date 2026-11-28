@@ -1,11 +1,10 @@
 import AVFoundation
+import CoreImage
+import NaturalLanguage
 import Speech
-import SwiftRs
 import Tauri
 import UIKit
 import Vision
-import WebKit
-import NaturalLanguage
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -65,10 +64,10 @@ private func decodeAnyValue(from container: KeyedDecodingContainer<DynamicCoding
     return NSNull()
 }
 
-class AnyCodableDTO: Decodable {
+struct AnyCodableDTO: Decodable {
     let rawJSON: String
 
-    required init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws {
         if let single = try? decoder.singleValueContainer(), let str = try? single.decode(String.self) {
             rawJSON = str
             return
@@ -90,118 +89,150 @@ class AnyCodableDTO: Decodable {
 
 // MARK: - Argument Types
 
-class RecognitionOptionsArgs: Decodable {
+/// Mirrors the Rust `AudioSource` enum, which serde writes as `"microphone"` or as a
+/// single-key object such as `{"filePath": "..."}`.
+enum AudioSourceArgs: Decodable {
+    case microphone
+    case base64(String)
+    case bytes([UInt8])
+    case filePath(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case base64, bytes, filePath
+    }
+
+    init(from decoder: Decoder) throws {
+        if let name = try? decoder.singleValueContainer().decode(String.self) {
+            guard name == "microphone" else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown audio source: \(name)"))
+            }
+            self = .microphone
+            return
+        }
+
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let base64 = try container.decodeIfPresent(String.self, forKey: .base64) {
+            self = .base64(base64)
+        } else if let bytes = try container.decodeIfPresent([UInt8].self, forKey: .bytes) {
+            self = .bytes(bytes)
+        } else if let path = try container.decodeIfPresent(String.self, forKey: .filePath) {
+            self = .filePath(path)
+        } else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown audio source"))
+        }
+    }
+
+    var isMicrophone: Bool {
+        if case .microphone = self { return true }
+        return false
+    }
+}
+
+struct RecognitionOptionsArgs: Decodable {
     let language: String?
     let continuous: Bool?
     let interimResults: Bool?
+    let audioSource: AudioSourceArgs?
 }
 
-class SpeechRecognizeArgs: Decodable {
+struct SpeechRecognizeArgs: Decodable {
     let options: RecognitionOptionsArgs?
 }
 
-class SpeechRecognizeStopArgs: Decodable {
+struct SpeechRecognizeStartArgs: Decodable {
+    let options: RecognitionOptionsArgs?
+    let onTranscript: Channel
+}
+
+struct SpeechRecognizeStopArgs: Decodable {
     let sessionId: String
 }
 
-class SpeechSessionArgs: Decodable {
-    let sessionId: String
-}
-
-class SynthesisOptionsArgs: Decodable {
+struct SynthesisOptionsArgs: Decodable {
     let voice: String?
     let rate: Float?
     let pitch: Float?
     let volume: Float?
 }
 
-class SpeechSynthesizeArgs: Decodable {
+struct SpeechSynthesizeArgs: Decodable {
     let text: String
     let options: SynthesisOptionsArgs?
 }
 
-class ImageSourceArgs: Decodable {
+struct ImageSourceArgs: Decodable {
     let base64: String?
     let filePath: String?
     let bytes: [UInt8]?
 }
 
-class OcrOptionsArgs: Decodable {
+struct OcrOptionsArgs: Decodable {
     let languages: [String]?
     let recognitionLevel: String?
 }
 
-class VisionRecognizeTextArgs: Decodable {
+struct VisionRecognizeTextArgs: Decodable {
     let image: ImageSourceArgs
     let options: OcrOptionsArgs?
 }
 
-class BarcodeOptionsArgs: Decodable {
+struct BarcodeOptionsArgs: Decodable {
     let formats: [String]?
 }
 
-class VisionDetectBarcodesArgs: Decodable {
+struct VisionDetectBarcodesArgs: Decodable {
     let image: ImageSourceArgs
     let options: BarcodeOptionsArgs?
 }
 
-class FaceOptionsArgs: Decodable {
+struct FaceOptionsArgs: Decodable {
     let detectLandmarks: Bool?
     let classifyAttributes: Bool?
 }
 
-class VisionDetectFacesArgs: Decodable {
+struct VisionDetectFacesArgs: Decodable {
     let image: ImageSourceArgs
     let options: FaceOptionsArgs?
 }
 
-class ClassificationOptionsArgs: Decodable {
+struct ClassificationOptionsArgs: Decodable {
     let maxResults: Int?
     let minConfidence: Float?
 }
 
-class VisionClassifyImageArgs: Decodable {
+struct VisionClassifyImageArgs: Decodable {
     let image: ImageSourceArgs
     let options: ClassificationOptionsArgs?
 }
 
-class TextIdentifyLanguageArgs: Decodable {
+struct TextIdentifyLanguageArgs: Decodable {
     let text: String
 }
 
-class TextCheckTranslationAvailabilityArgs: Decodable {
+struct TextCheckTranslationAvailabilityArgs: Decodable {
     let from: String
     let to: String
 }
 
-class TranslationAvailabilityResult: Encodable {
+struct TranslationAvailabilityResult: Encodable {
     let status: String
     let sourceLanguage: String
     let targetLanguage: String
-
-    init(status: String, sourceLanguage: String, targetLanguage: String) {
-        self.status = status
-        self.sourceLanguage = sourceLanguage
-        self.targetLanguage = targetLanguage
-    }
 }
 
-class TextTranslateArgs: Decodable {
+struct TextTranslateArgs: Decodable {
     let text: String
     let from: String
     let to: String
 }
 
-// LLM argument types
-
-class ToolArgs: Decodable {
+struct ToolArgs: Decodable {
     let type: String
     let name: String?
     let description: String?
-    let parameters: AnyCodableDTO?
 }
 
-class LlmGenerateOptionsInner: Decodable {
+struct LlmGenerateOptionsInner: Decodable {
     let prompt: String
     let images: [ImageSourceArgs]?
     let responseSchema: AnyCodableDTO?
@@ -215,14 +246,19 @@ class LlmGenerateOptionsInner: Decodable {
     let maxTokens: Int?
     let topP: Double?
     let topK: Int?
-    let seed: Int?
+    let seed: UInt64?
 }
 
-class LlmGenerateArgs: Decodable {
+struct LlmGenerateArgs: Decodable {
     let options: LlmGenerateOptionsInner
 }
 
-class LlmSessionOptionsInner: Decodable {
+struct LlmGenerateStreamArgs: Decodable {
+    let options: LlmGenerateOptionsInner
+    let onEvent: Channel
+}
+
+struct LlmSessionOptionsInner: Decodable {
     let modelTarget: String?
     let useCase: String?
     let tools: [ToolArgs]?
@@ -233,33 +269,39 @@ class LlmSessionOptionsInner: Decodable {
     let maxTokens: Int?
 }
 
-class LlmSessionOptionsArgs: Decodable {
+struct LlmSessionOptionsArgs: Decodable {
     let options: LlmSessionOptionsInner?
 }
 
-class LlmSessionSendArgs: Decodable {
+struct LlmSessionSendArgs: Decodable {
     let sessionId: String
     let message: String
 }
 
-class LlmDestroySessionArgs: Decodable {
+struct LlmSessionSendStreamArgs: Decodable {
+    let sessionId: String
+    let message: String
+    let onEvent: Channel
+}
+
+struct LlmDestroySessionArgs: Decodable {
     let sessionId: String
 }
 
-class LlmSummarizeOptionsInner: Decodable {
+struct LlmSummarizeOptionsInner: Decodable {
     let text: String
 }
 
-class LlmSummarizeArgs: Decodable {
+struct LlmSummarizeArgs: Decodable {
     let options: LlmSummarizeOptionsInner
 }
 
-class LlmRewriteOptionsInner: Decodable {
+struct LlmRewriteOptionsInner: Decodable {
     let text: String
     let tone: String?
 }
 
-class LlmRewriteArgs: Decodable {
+struct LlmRewriteArgs: Decodable {
     let options: LlmRewriteOptionsInner
 }
 
@@ -270,6 +312,12 @@ struct FeatureStatus: Encodable {
     let onDevice: Bool
     let requiresPermission: Bool
     let supportedLanguages: [String]?
+
+    static let unavailable = FeatureStatus(available: false, onDevice: false, requiresPermission: false, supportedLanguages: nil)
+
+    static func onDevice(requiresPermission: Bool = false, supportedLanguages: [String]? = nil) -> FeatureStatus {
+        return FeatureStatus(available: true, onDevice: true, requiresPermission: requiresPermission, supportedLanguages: supportedLanguages)
+    }
 }
 
 struct Capabilities: Encodable {
@@ -286,12 +334,30 @@ struct Capabilities: Encodable {
 
 struct RecognitionAlternative: Encodable {
     let text: String
-    let confidence: Float
+    let confidence: Float?
 }
 
 struct RecognitionResult: Encodable {
     let text: String
-    let confidence: Float
+    let confidence: Float?
+    let isFinal: Bool
+    let alternatives: [RecognitionAlternative]
+
+    static let empty = RecognitionResult(text: "", confidence: nil, isFinal: true, alternatives: [])
+
+    var hasText: Bool {
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func finalized() -> RecognitionResult {
+        return RecognitionResult(text: text, confidence: confidence, isFinal: true, alternatives: alternatives)
+    }
+}
+
+struct SpeechTranscriptEvent: Encodable {
+    let sessionId: String
+    let text: String
+    let confidence: Float?
     let isFinal: Bool
     let alternatives: [RecognitionAlternative]
 }
@@ -305,7 +371,7 @@ struct Voice: Encodable {
     let gender: String?
 }
 
-struct BoundingBox: Encodable {
+struct BoundingBox: Encodable, Equatable {
     let x: Float
     let y: Float
     let width: Float
@@ -335,7 +401,7 @@ struct Barcode: Encodable {
     let boundingBox: BoundingBox
 }
 
-struct Point: Encodable {
+struct Point: Encodable, Equatable {
     let x: Float
     let y: Float
 }
@@ -384,9 +450,10 @@ struct TranslationResult: Encodable {
     let targetLanguage: String
 }
 
-// MARK: - Error Helpers
+// MARK: - Errors
 
-struct PluginError: Encodable {
+/// An error with one of the codes that `device_ai::Error::from_code` knows.
+struct PluginError: Error {
     let code: String
     let message: String
     let details: [String: String]?
@@ -396,522 +463,1596 @@ struct PluginError: Encodable {
         self.message = message
         self.details = details
     }
+
+    /// Tauri drops the `data` argument of a native rejection, so the details travel inside
+    /// the message as `{"message": ..., "details": {...}}`, which the Rust bridge parses.
+    var wireMessage: String {
+        guard let details, !details.isEmpty,
+              let data = try? JSONEncoder().encode(ErrorEnvelope(message: message, details: details)),
+              let json = String(data: data, encoding: .utf8) else {
+            return message
+        }
+        return json
+    }
 }
 
-// Tauri's `Invoke.reject` takes a String; the plugin builds structured
-// PluginError values throughout. This overload JSON-encodes the structured
-// error so the JS side can parse `code`/`message`, falling back to the plain
-// message if encoding fails. Defined once here instead of changing every
-// reject call site.
+private struct ErrorEnvelope: Encodable {
+    let message: String
+    let details: [String: String]
+}
+
 extension Tauri.Invoke {
     func reject(_ error: PluginError) {
-        if let data = try? JSONEncoder().encode(error),
-           let json = String(data: data, encoding: .utf8)
-        {
-            reject(json)
-        } else {
-            reject(error.message)
+        reject(error.wireMessage, code: error.code)
+    }
+
+    /// Decodes the arguments, or rejects with `INVALID_ARGUMENTS` and returns nil.
+    func decodeArgs<T: Decodable>(_ type: T.Type) -> T? {
+        do {
+            return try parseArgs(type)
+        } catch {
+            reject(invalidArguments("Invalid arguments for \(command): \(error)"))
+            return nil
         }
     }
+
+    func settle<T: Encodable>(_ outcome: Result<T, PluginError>) {
+        switch outcome {
+        case .success(let result):
+            resolve(result)
+        case .failure(let error):
+            reject(error)
+        }
+    }
+}
+
+func pluginError(from error: Error, code: String) -> PluginError {
+    return (error as? PluginError) ?? PluginError(code: code, message: error.localizedDescription)
+}
+
+func invalidArguments(_ message: String, details: [String: String]? = nil) -> PluginError {
+    return PluginError(code: "INVALID_ARGUMENTS", message: message, details: details)
 }
 
 func featureNotAvailable(_ feature: String) -> PluginError {
     return PluginError(
         code: "FEATURE_NOT_AVAILABLE",
-        message: "Feature not available on this platform: \(feature)",
+        message: "Feature not available on this device: \(feature)",
         details: ["feature": feature]
     )
 }
 
 func permissionDenied(_ permission: String) -> PluginError {
-    return PluginError(
-        code: "PERMISSION_DENIED",
-        message: "Permission denied: \(permission)",
-        details: ["permission": permission]
-    )
+    return PluginError(code: "PERMISSION_DENIED", message: "Permission denied: \(permission)", details: ["permission": permission])
 }
 
 func permissionRequired(_ permission: String) -> PluginError {
-    return PluginError(
-        code: "PERMISSION_REQUIRED",
-        message: "Permission required: \(permission)",
-        details: ["permission": permission]
-    )
+    return PluginError(code: "PERMISSION_REQUIRED", message: "Permission required: \(permission)", details: ["permission": permission])
+}
+
+func languageNotSupported(_ language: String, message: String) -> PluginError {
+    return PluginError(code: "LANGUAGE_NOT_SUPPORTED", message: message, details: ["language": language])
 }
 
 func speechRecognitionFailed(_ message: String) -> PluginError {
     return PluginError(code: "SPEECH_RECOGNITION_FAILED", message: message)
 }
 
+func noSpeechDetected() -> PluginError {
+    return PluginError(code: "NO_SPEECH_DETECTED", message: "No speech detected")
+}
+
+func imageProcessingFailed(_ message: String) -> PluginError {
+    return PluginError(code: "IMAGE_PROCESSING_FAILED", message: message)
+}
+
+func invalidImageData() -> PluginError {
+    return PluginError(code: "INVALID_IMAGE_DATA", message: "The image could not be decoded")
+}
+
 func llmNotAvailable(_ reason: String) -> PluginError {
-    return PluginError(code: "LLM_NOT_AVAILABLE", message: "Language model not available: \(reason)")
+    return PluginError(code: "LLM_NOT_AVAILABLE", message: "Language model not available: \(reason)", details: ["reason": reason])
 }
 
 func llmGenerationFailed(_ message: String) -> PluginError {
-    return PluginError(code: "LLM_GENERATION_FAILED", message: "Language model generation failed: \(message)")
+    return PluginError(code: "LLM_GENERATION_FAILED", message: message)
 }
 
 func llmSessionNotFound(_ sessionId: String) -> PluginError {
-    return PluginError(code: "LLM_SESSION_NOT_FOUND", message: "Language model session not found: \(sessionId)")
+    return PluginError(
+        code: "LLM_SESSION_NOT_FOUND",
+        message: "Language model session not found: \(sessionId)",
+        details: ["sessionId": sessionId]
+    )
 }
 
-func llmContextExceeded(_ message: String) -> PluginError {
-    return PluginError(code: "LLM_CONTEXT_EXCEEDED", message: "Language model context window exceeded: \(message)")
+// MARK: - Speech Helpers
+
+/// Timing constants for live speech recognition. They must equal SILENCE_LIMIT,
+/// NO_SPEECH_LIMIT, HARD_CAP and FINAL_GRACE in `crates/device-ai/src/speech_live_ctrl.rs`.
+private enum SpeechLiveConstants {
+    static let silenceLimit: TimeInterval = 1.2
+    static let noSpeechLimit: TimeInterval = 8
+    static let hardCap: TimeInterval = 30
+    static let finalGrace: TimeInterval = 10
+    static let tick: TimeInterval = 0.5
 }
 
-func llmContentFiltered(_ message: String) -> PluginError {
-    return PluginError(code: "LLM_CONTENT_FILTERED", message: "Language model content filtered: \(message)")
+private let maxRecognitionAlternatives = 3
+private let microphoneTapBufferSize: AVAudioFrameCount = 1024
+private let speechPermission = "speech_recognition"
+private let microphonePermission = "microphone"
+
+private func speechRecognizerBusy() -> PluginError {
+    return PluginError(
+        code: "SPEECH_RECOGNITION_FAILED",
+        message: "Speech recognition is already listening to the microphone",
+        details: ["reason": "busy"]
+    )
 }
 
-func mapLlmError(_ error: Error) -> PluginError {
-    let desc = error.localizedDescription
-    let lower = desc.lowercased()
-    if lower.contains("context") && (lower.contains("exceed") || lower.contains("limit") || lower.contains("length")) {
-        return llmContextExceeded(desc)
+private func isNoSpeechError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    return nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 1110
+}
+
+/// Averages the segment confidences. Partial results report 0 for every segment, which
+/// means the recognizer has not scored them yet, so they have no confidence.
+private func transcriptionConfidence(_ transcription: SFTranscription) -> Float? {
+    let segments = transcription.segments
+    guard segments.contains(where: { segment in segment.confidence > 0 }) else { return nil }
+    return segments.reduce(0) { memo, segment in memo + segment.confidence } / Float(segments.count)
+}
+
+private func recognitionResult(from result: SFSpeechRecognitionResult) -> RecognitionResult {
+    let alternatives = result.transcriptions.dropFirst().prefix(maxRecognitionAlternatives).map { transcription in
+        RecognitionAlternative(text: transcription.formattedString, confidence: transcriptionConfidence(transcription))
     }
-    if lower.contains("guardrail") || lower.contains("safety") || lower.contains("filter") {
-        return llmContentFiltered(desc)
-    }
-    return llmGenerationFailed(desc)
+    return RecognitionResult(
+        text: result.bestTranscription.formattedString,
+        confidence: transcriptionConfidence(result.bestTranscription),
+        isFinal: result.isFinal,
+        alternatives: Array(alternatives)
+    )
 }
+
+private func makeSpeechRecognizer(language: String?) throws -> SFSpeechRecognizer {
+    let languageCode = language ?? Locale.current.identifier
+    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: languageCode)) else {
+        throw languageNotSupported(languageCode, message: "Speech recognition does not support language: \(languageCode)")
+    }
+    guard recognizer.isAvailable else {
+        throw featureNotAvailable("speechRecognition")
+    }
+    return recognizer
+}
+
+private func requestMicrophoneAccess(_ completion: @escaping (Bool) -> Void) {
+    if #available(iOS 17.0, *) {
+        AVAudioApplication.requestRecordPermission(completionHandler: completion)
+    } else {
+        AVAudioSession.sharedInstance().requestRecordPermission(completion)
+    }
+}
+
+/// Asks for speech recognition and, when needed, microphone access. Calls `completion` on
+/// the main queue with nil when everything is granted.
+private func authorizeSpeech(needsMicrophone: Bool, completion: @escaping (PluginError?) -> Void) {
+    SFSpeechRecognizer.requestAuthorization { status in
+        DispatchQueue.main.async {
+            switch status {
+            case .authorized:
+                guard needsMicrophone else {
+                    completion(nil)
+                    return
+                }
+                requestMicrophoneAccess { granted in
+                    DispatchQueue.main.async {
+                        completion(granted ? nil : permissionDenied(microphonePermission))
+                    }
+                }
+            case .notDetermined:
+                completion(permissionRequired(speechPermission))
+            case .denied, .restricted:
+                completion(permissionDenied(speechPermission))
+            @unknown default:
+                completion(permissionDenied(speechPermission))
+            }
+        }
+    }
+}
+
+/// Switches the shared audio session to recording and puts the previous configuration back
+/// when the recording ends, so later playback (such as speech synthesis) is audible and
+/// other apps are no longer ducked.
+private final class RecordingAudioSession {
+    private let previousCategory: AVAudioSession.Category
+    private let previousMode: AVAudioSession.Mode
+    private let previousOptions: AVAudioSession.CategoryOptions
+
+    init() throws {
+        let session = AVAudioSession.sharedInstance()
+        previousCategory = session.category
+        previousMode = session.mode
+        previousOptions = session.categoryOptions
+
+        do {
+            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            try? session.setCategory(previousCategory, mode: previousMode, options: previousOptions)
+            throw speechRecognitionFailed("Failed to configure the audio session: \(error.localizedDescription)")
+        }
+    }
+
+    func end() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(previousCategory, mode: previousMode, options: previousOptions)
+    }
+}
+
+/// Hands microphone buffers from the audio thread to whichever request is current.
+private final class AudioBufferSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+
+    func route(to request: SFSpeechAudioBufferRecognitionRequest?) {
+        lock.lock()
+        self.request = request
+        lock.unlock()
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let target = request
+        lock.unlock()
+        target?.append(buffer)
+    }
+}
+
+private final class MicrophoneCapture {
+    private let engine = AVAudioEngine()
+    private let audioSession: RecordingAudioSession
+    private var isRunning = true
+
+    init(sink: AudioBufferSink) throws {
+        audioSession = try RecordingAudioSession()
+
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+
+        // A zero sample rate means there is no usable input, and installTap would raise an
+        // Objective-C exception instead of returning an error.
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            audioSession.end()
+            throw featureNotAvailable(microphonePermission)
+        }
+
+        input.installTap(onBus: 0, bufferSize: microphoneTapBufferSize, format: format) { buffer, _ in
+            sink.append(buffer)
+        }
+        engine.prepare()
+
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            audioSession.end()
+            throw speechRecognitionFailed("Failed to start the audio engine: \(error.localizedDescription)")
+        }
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        isRunning = false
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        audioSession.end()
+    }
+}
+
+/// One microphone recognition, driven by the decision rules of `speech_live_ctrl.rs`.
+///
+/// Every method runs on the main queue, which is also where `SFSpeechRecognizer` delivers
+/// task callbacks. Each utterance gets its own request and token, so a callback from an
+/// earlier task can never settle or tear down a later one. A continuous recognition starts
+/// a new utterance after each final result and ends after `noSpeechLimit` without speech.
+private final class LiveRecognition {
+    let id: String
+
+    private let recognizer: SFSpeechRecognizer
+    private let continuous: Bool
+    private let onTranscript: (RecognitionResult) -> Void
+    private let onFinish: (Result<RecognitionResult, PluginError>) -> Void
+    private let sink = AudioBufferSink()
+    private var capture: MicrophoneCapture?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var timer: Timer?
+    private var utteranceToken = 0
+    private var utteranceStartedAt = Date()
+    private var lastChangeAt: Date?
+    private var endAudioSentAt: Date?
+    private var latest: RecognitionResult?
+    private var finals: [RecognitionResult] = []
+    private var isStopping = false
+    private var isFinished = false
+
+    init(
+        id: String,
+        recognizer: SFSpeechRecognizer,
+        continuous: Bool,
+        onTranscript: @escaping (RecognitionResult) -> Void,
+        onFinish: @escaping (Result<RecognitionResult, PluginError>) -> Void
+    ) {
+        self.id = id
+        self.recognizer = recognizer
+        self.continuous = continuous
+        self.onTranscript = onTranscript
+        self.onFinish = onFinish
+    }
+
+    func start() throws {
+        recognizer.queue = .main
+        capture = try MicrophoneCapture(sink: sink)
+        beginUtterance()
+        timer = Timer.scheduledTimer(withTimeInterval: SpeechLiveConstants.tick, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+    }
+
+    /// Stops listening and finishes once the recognizer delivers the final result for what
+    /// was heard, or after `finalGrace`.
+    func stop() {
+        guard !isFinished else { return }
+        isStopping = true
+        capture?.stop()
+
+        if latest?.hasText == true {
+            sendEndAudio(at: Date())
+        } else {
+            finish(.success(combinedResult()))
+        }
+    }
+
+    private func beginUtterance() {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        // Partial results drive silence detection, even when the caller does not want them.
+        request.shouldReportPartialResults = true
+
+        utteranceToken += 1
+        let token = utteranceToken
+        self.request = request
+        utteranceStartedAt = Date()
+        lastChangeAt = nil
+        endAudioSentAt = nil
+        latest = nil
+        sink.route(to: request)
+
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            self?.handle(token: token, result: result, error: error)
+        }
+    }
+
+    private func handle(token: Int, result: SFSpeechRecognitionResult?, error: Error?) {
+        guard !isFinished, token == utteranceToken else { return }
+
+        if let result = result {
+            let current = recognitionResult(from: result)
+            if current.text != latest?.text {
+                lastChangeAt = Date()
+            }
+            latest = current
+
+            if result.isFinal {
+                completeUtterance(current)
+                return
+            }
+            onTranscript(current)
+        }
+
+        if let error = error {
+            fail(with: error)
+        }
+    }
+
+    private func completeUtterance(_ result: RecognitionResult) {
+        let final = result.finalized()
+        task = nil
+
+        if final.hasText {
+            finals.append(final)
+            onTranscript(final)
+        }
+
+        if continuous && !isStopping {
+            beginUtterance()
+        } else if finals.isEmpty && !isStopping {
+            finish(.failure(noSpeechDetected()))
+        } else {
+            finish(.success(combinedResult()))
+        }
+    }
+
+    private func fail(with error: Error) {
+        if let latest = latest, latest.hasText {
+            let final = latest.finalized()
+            finals.append(final)
+            onTranscript(final)
+        }
+
+        if !finals.isEmpty || isStopping {
+            finish(.success(combinedResult()))
+        } else if isNoSpeechError(error) {
+            finish(.failure(noSpeechDetected()))
+        } else {
+            finish(.failure(speechRecognitionFailed(error.localizedDescription)))
+        }
+    }
+
+    private func tick() {
+        guard !isFinished else { return }
+        let now = Date()
+
+        if let sentAt = endAudioSentAt {
+            guard now.timeIntervalSince(sentAt) >= SpeechLiveConstants.finalGrace else { return }
+            if let latest = latest, latest.hasText {
+                task?.cancel()
+                completeUtterance(latest)
+            } else if !finals.isEmpty || isStopping {
+                finish(.success(combinedResult()))
+            } else {
+                finish(.failure(speechRecognitionFailed("Speech recognition timed out")))
+            }
+            return
+        }
+
+        let elapsed = now.timeIntervalSince(utteranceStartedAt)
+        let haveText = latest?.hasText == true
+
+        if haveText, let changedAt = lastChangeAt, now.timeIntervalSince(changedAt) >= SpeechLiveConstants.silenceLimit {
+            sendEndAudio(at: now)
+            return
+        }
+
+        if !haveText && elapsed >= SpeechLiveConstants.noSpeechLimit {
+            finish(finals.isEmpty ? .failure(noSpeechDetected()) : .success(combinedResult()))
+            return
+        }
+
+        if elapsed >= SpeechLiveConstants.hardCap {
+            sendEndAudio(at: now)
+        }
+    }
+
+    private func sendEndAudio(at date: Date) {
+        guard endAudioSentAt == nil else { return }
+        sink.route(to: nil)
+        request?.endAudio()
+        endAudioSentAt = date
+    }
+
+    private func combinedResult() -> RecognitionResult {
+        if finals.count == 1 {
+            return finals[0]
+        }
+        guard !finals.isEmpty else { return .empty }
+
+        let confidences = finals.compactMap { final in final.confidence }
+        let confidence = confidences.isEmpty ? nil : confidences.reduce(0, +) / Float(confidences.count)
+        return RecognitionResult(
+            text: finals.map { final in final.text }.joined(separator: " "),
+            confidence: confidence,
+            isFinal: true,
+            alternatives: []
+        )
+    }
+
+    private func finish(_ outcome: Result<RecognitionResult, PluginError>) {
+        guard !isFinished else { return }
+        isFinished = true
+        timer?.invalidate()
+        timer = nil
+        task?.cancel()
+        task = nil
+        request = nil
+        sink.route(to: nil)
+        capture?.stop()
+        capture = nil
+        onFinish(outcome)
+    }
+}
+
+private func sendTranscript(_ result: RecognitionResult, sessionId: String, to channel: Channel) {
+    try? channel.send(SpeechTranscriptEvent(
+        sessionId: sessionId,
+        text: result.text,
+        confidence: result.confidence,
+        isFinal: result.isFinal,
+        alternatives: result.alternatives
+    ))
+}
+
+// MARK: - Vision Helpers
+
+struct LoadedImage {
+    let cgImage: CGImage
+    let orientation: CGImagePropertyOrientation
+}
+
+private func imageOrientation(_ orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+    switch orientation {
+    case .up: return .up
+    case .upMirrored: return .upMirrored
+    case .down: return .down
+    case .downMirrored: return .downMirrored
+    case .left: return .left
+    case .leftMirrored: return .leftMirrored
+    case .right: return .right
+    case .rightMirrored: return .rightMirrored
+    @unknown default: return .up
+    }
+}
+
+private func loadImage(from source: ImageSourceArgs) -> LoadedImage? {
+    let image: UIImage?
+    if let base64 = source.base64 {
+        image = Data(base64Encoded: base64).flatMap { data in UIImage(data: data) }
+    } else if let filePath = source.filePath {
+        image = UIImage(contentsOfFile: filePath)
+    } else if let bytes = source.bytes {
+        image = UIImage(data: Data(bytes))
+    } else {
+        image = nil
+    }
+
+    guard let image = image, let cgImage = image.cgImage else { return nil }
+    return LoadedImage(cgImage: cgImage, orientation: imageOrientation(image.imageOrientation))
+}
+
+/// Vision reports results relative to the upright image when it is given the EXIF
+/// orientation, so the coordinates match what the user sees.
+private func imageRequestHandler(for image: LoadedImage) -> VNImageRequestHandler {
+    return VNImageRequestHandler(cgImage: image.cgImage, orientation: image.orientation, options: [:])
+}
+
+/// Converts a Vision rectangle (normalized, bottom-left origin) to the plugin's
+/// normalized top-left origin.
+func topLeftBoundingBox(fromVision rect: CGRect) -> BoundingBox {
+    return BoundingBox(
+        x: Float(rect.minX),
+        y: Float(1 - rect.maxY),
+        width: Float(rect.width),
+        height: Float(rect.height)
+    )
+}
+
+func topLeftPoint(fromVision point: CGPoint) -> Point {
+    return Point(x: Float(point.x), y: Float(1 - point.y))
+}
+
+private func degrees(fromRadians radians: NSNumber) -> Float {
+    return radians.floatValue * 180 / Float.pi
+}
+
+/// Converts landmark points, which Vision gives relative to the face box, to points
+/// normalized to the whole image (still bottom-left origin).
+private func imagePoints(of region: VNFaceLandmarkRegion2D?, faceBox: CGRect) -> [CGPoint] {
+    guard let region = region else { return [] }
+    return region.normalizedPoints.map { point in
+        CGPoint(x: faceBox.minX + point.x * faceBox.width, y: faceBox.minY + point.y * faceBox.height)
+    }
+}
+
+private func centroid(_ points: [CGPoint]) -> CGPoint? {
+    guard !points.isEmpty else { return nil }
+    let sum = points.reduce(CGPoint.zero) { memo, point in CGPoint(x: memo.x + point.x, y: memo.y + point.y) }
+    return CGPoint(x: sum.x / CGFloat(points.count), y: sum.y / CGFloat(points.count))
+}
+
+private func faceLandmarks(_ landmarks: VNFaceLandmarks2D, faceBox: CGRect) -> FaceLandmarks {
+    let leftEye = centroid(imagePoints(of: landmarks.leftPupil, faceBox: faceBox))
+        ?? centroid(imagePoints(of: landmarks.leftEye, faceBox: faceBox))
+    let rightEye = centroid(imagePoints(of: landmarks.rightPupil, faceBox: faceBox))
+        ?? centroid(imagePoints(of: landmarks.rightEye, faceBox: faceBox))
+    let lips = imagePoints(of: landmarks.outerLips, faceBox: faceBox)
+
+    return FaceLandmarks(
+        leftEye: leftEye.map { point in topLeftPoint(fromVision: point) },
+        rightEye: rightEye.map { point in topLeftPoint(fromVision: point) },
+        nose: centroid(imagePoints(of: landmarks.nose, faceBox: faceBox)).map { point in topLeftPoint(fromVision: point) },
+        mouthLeft: lips.min { a, b in a.x < b.x }.map { point in topLeftPoint(fromVision: point) },
+        mouthRight: lips.max { a, b in a.x < b.x }.map { point in topLeftPoint(fromVision: point) }
+    )
+}
+
+private struct DetectedFaceAttributes {
+    let bounds: CGRect
+    let attributes: FaceAttributes
+}
+
+/// Minimum overlap (intersection over union) for a Core Image face to be treated as the
+/// same face that Vision found.
+private let minimumFaceMatchOverlap: CGFloat = 0.1
+
+/// Vision has no smile or eye-state classifier, so these come from Core Image. Core Image
+/// reports yes/no flags, which are returned as probabilities of 0 or 1.
+private func detectFaceAttributes(in image: LoadedImage) -> [DetectedFaceAttributes] {
+    let ciImage = CIImage(cgImage: image.cgImage).oriented(image.orientation)
+    let extent = ciImage.extent
+    guard extent.width > 0, extent.height > 0,
+          let detector = CIDetector(ofType: CIDetectorTypeFace, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
+        return []
+    }
+
+    let features = detector.features(in: ciImage, options: [CIDetectorSmile: true, CIDetectorEyeBlink: true])
+    return features.compactMap { feature in
+        guard let face = feature as? CIFaceFeature else { return nil }
+        let bounds = CGRect(
+            x: (face.bounds.minX - extent.minX) / extent.width,
+            y: (face.bounds.minY - extent.minY) / extent.height,
+            width: face.bounds.width / extent.width,
+            height: face.bounds.height / extent.height
+        )
+        return DetectedFaceAttributes(
+            bounds: bounds,
+            attributes: FaceAttributes(
+                smilingProbability: face.hasSmile ? 1 : 0,
+                leftEyeOpenProbability: face.leftEyeClosed ? 0 : 1,
+                rightEyeOpenProbability: face.rightEyeClosed ? 0 : 1
+            )
+        )
+    }
+}
+
+private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+    let intersection = a.intersection(b)
+    guard !intersection.isNull else { return 0 }
+    let intersectionArea = intersection.width * intersection.height
+    let unionArea = a.width * a.height + b.width * b.height - intersectionArea
+    return unionArea > 0 ? intersectionArea / unionArea : 0
+}
+
+private func matchingAttributes(for faceBox: CGRect, in candidates: [DetectedFaceAttributes]) -> FaceAttributes? {
+    let best = candidates.max { a, b in overlap(a.bounds, faceBox) < overlap(b.bounds, faceBox) }
+    guard let best = best, overlap(best.bounds, faceBox) >= minimumFaceMatchOverlap else { return nil }
+    return best.attributes
+}
+
+/// Maps a Vision symbology to a Rust `BarcodeFormat` name. An EAN-13 code that starts with
+/// 0 is by definition a UPC-A code, which Vision does not report separately.
+func barcodeFormatAndValue(symbology: VNBarcodeSymbology, payload: String) -> (format: String, rawValue: String) {
+    switch symbology {
+    case .aztec: return ("aztec", payload)
+    case .code39, .code39Checksum, .code39FullASCII, .code39FullASCIIChecksum: return ("code_39", payload)
+    case .code93, .code93i: return ("code_93", payload)
+    case .code128: return ("code_128", payload)
+    case .dataMatrix: return ("data_matrix", payload)
+    case .ean8: return ("ean_8", payload)
+    case .ean13:
+        if payload.count == 13 && payload.hasPrefix("0") {
+            return ("upc_a", String(payload.dropFirst()))
+        }
+        return ("ean_13", payload)
+    case .i2of5, .i2of5Checksum, .itf14: return ("itf", payload)
+    case .pdf417, .microPDF417: return ("pdf417", payload)
+    case .qr, .microQR: return ("qr_code", payload)
+    case .upce: return ("upc_e", payload)
+    case .codabar: return ("codabar", payload)
+    default: return ("unknown", payload)
+    }
+}
+
+func barcodeSymbologies(for format: String) -> [VNBarcodeSymbology] {
+    switch format {
+    case "aztec": return [.aztec]
+    case "code_39": return [.code39, .code39Checksum, .code39FullASCII, .code39FullASCIIChecksum]
+    case "code_93": return [.code93, .code93i]
+    case "code_128": return [.code128]
+    case "data_matrix": return [.dataMatrix]
+    case "ean_8": return [.ean8]
+    case "ean_13", "upc_a": return [.ean13]
+    case "itf": return [.i2of5, .i2of5Checksum, .itf14]
+    case "pdf417": return [.pdf417, .microPDF417]
+    case "qr_code": return [.qr, .microQR]
+    case "upc_e": return [.upce]
+    case "codabar": return [.codabar]
+    default: return []
+    }
+}
+
+private func recognizedTextLines(in source: ImageSourceArgs) -> String {
+    guard let image = loadImage(from: source) else { return "" }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    guard (try? imageRequestHandler(for: image).perform([request])) != nil else { return "" }
+    return (request.results ?? []).compactMap { observation in observation.topCandidates(1).first?.string }.joined(separator: "\n")
+}
+
+private func barcodePayloads(in source: ImageSourceArgs) -> String {
+    guard let image = loadImage(from: source) else { return "" }
+    let request = VNDetectBarcodesRequest()
+    guard (try? imageRequestHandler(for: image).perform([request])) != nil else { return "" }
+    return (request.results ?? []).compactMap { observation in observation.payloadStringValue }.joined(separator: ", ")
+}
+
+// MARK: - Capabilities Helpers
+
+private func translationCapability() async -> FeatureStatus {
+    #if canImport(Translation)
+    // Translating without the system UI needs TranslationSession(installedSource:target:).
+    if #available(iOS 26.0, *) {
+        let languages = await LanguageAvailability().supportedLanguages.map { language in language.minimalIdentifier }
+        guard !languages.isEmpty else { return .unavailable }
+        return .onDevice(supportedLanguages: Array(Set(languages)).sorted())
+    }
+    #endif
+    return .unavailable
+}
+
+private func languageModelCapability() -> FeatureStatus {
+    #if canImport(FoundationModels)
+    if #available(iOS 26.0, *) {
+        let model = SystemLanguageModel.default
+        guard model.availability == .available else { return .unavailable }
+        return .onDevice(supportedLanguages: model.supportedLanguages.map { language in language.minimalIdentifier }.sorted())
+    }
+    #endif
+    return .unavailable
+}
+
+private func currentCapabilities() async -> Capabilities {
+    let recognizer = SFSpeechRecognizer()
+    let speechRecognition = FeatureStatus(
+        available: recognizer?.isAvailable ?? false,
+        onDevice: recognizer?.supportsOnDeviceRecognition ?? false,
+        requiresPermission: true,
+        supportedLanguages: SFSpeechRecognizer.supportedLocales().map { locale in locale.identifier }.sorted()
+    )
+    let voiceLanguages = Set(AVSpeechSynthesisVoice.speechVoices().map { voice in voice.language })
+    let textLanguages = try? VNRecognizeTextRequest().supportedRecognitionLanguages()
+
+    return Capabilities(
+        speechRecognition: speechRecognition,
+        speechSynthesis: .onDevice(supportedLanguages: voiceLanguages.sorted()),
+        textRecognition: .onDevice(supportedLanguages: textLanguages),
+        barcodeDetection: .onDevice(),
+        faceDetection: .onDevice(),
+        imageClassification: .onDevice(),
+        languageIdentification: .onDevice(),
+        translation: await translationCapability(),
+        languageModel: languageModelCapability()
+    )
+}
+
+// MARK: - LLM Helpers
+
+private let llmModelID = "apple-foundation-model"
+private let requiredToolInstruction = "You must invoke at least one available tool before answering."
+
+private enum BuiltInToolKind: String {
+    case ocr
+    case barcode
+    case identifyLanguage = "identify_language"
+    case currentDatetime = "current_datetime"
+    case readClipboard = "read_clipboard"
+    case deviceInfo = "device_info"
+
+    init?(alias: String) {
+        switch alias.lowercased() {
+        case "ocr", "perception.ocr": self = .ocr
+        case "barcode", "perception.barcode": self = .barcode
+        case "identify_language", "language_id": self = .identifyLanguage
+        case "current_datetime", "datetime": self = .currentDatetime
+        case "read_clipboard", "clipboard": self = .readClipboard
+        case "device_info", "system_info": self = .deviceInfo
+        default: return nil
+        }
+    }
+
+    var readsImages: Bool {
+        return self == .ocr || self == .barcode
+    }
+}
+
+private struct ResolvedTool {
+    let kind: BuiltInToolKind
+    let description: String?
+}
+
+/// Validates the requested tools. Only built-in tools can run on iOS, and the model cannot
+/// see images, so images are accepted only as input for the `ocr` and `barcode` tools.
+private func resolveTools(_ tools: [ToolArgs]?, toolChoice: String?, imageCount: Int, acceptsImages: Bool) throws -> [ResolvedTool] {
+    var resolved: [ResolvedTool] = []
+
+    for tool in tools ?? [] {
+        let label = tool.name ?? tool.type
+        let kind = tool.type.lowercased() == "custom"
+            ? nil
+            : BuiltInToolKind(alias: tool.type) ?? tool.name.flatMap { name in BuiltInToolKind(alias: name) }
+
+        guard let kind = kind else {
+            throw invalidArguments(
+                "Tool '\(label)' is not supported on iOS. Only the built-in tools ocr, barcode, identify_language, "
+                    + "current_datetime, read_clipboard and device_info can run.",
+                details: ["toolName": label]
+            )
+        }
+
+        if kind.readsImages && imageCount == 0 {
+            let reason = acceptsImages ? "the request has no images" : "session messages cannot include images"
+            throw invalidArguments("Tool '\(kind.rawValue)' reads images, but \(reason)", details: ["toolName": kind.rawValue])
+        }
+
+        if !resolved.contains(where: { existing in existing.kind == kind }) {
+            resolved.append(ResolvedTool(kind: kind, description: tool.description))
+        }
+    }
+
+    let active = toolChoice == "none" ? [] : resolved
+
+    if imageCount > 0 && !active.contains(where: { tool in tool.kind.readsImages }) {
+        throw invalidArguments("The on-device model does not accept images. Images can only be read by the 'ocr' and 'barcode' tools.")
+    }
+
+    if toolChoice == "required" && active.isEmpty {
+        throw invalidArguments("toolChoice 'required' needs at least one tool")
+    }
+
+    return active
+}
+
+private func nonEmpty(_ text: String?) -> String? {
+    guard let text = text, !text.isEmpty else { return nil }
+    return text
+}
+
+private func augmentedPrompt(_ prompt: String, imageCount: Int, tools: [ResolvedTool], toolChoice: String?) -> String {
+    var result = prompt
+    if tools.contains(where: { tool in tool.kind.readsImages }) {
+        result += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
+    }
+    if toolChoice == "required" && !tools.isEmpty {
+        result += "\n" + requiredToolInstruction
+    }
+    return result
+}
+
+private func sanitizeJSONOutput(_ raw: String) -> String {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.starts(with: "```") {
+        if let firstNewline = trimmed.firstIndex(of: "\n") {
+            trimmed = String(trimmed[firstNewline...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if trimmed.hasSuffix("```") {
+            trimmed = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    return trimmed
+}
+
+private func meaningfulSchema(_ schemaString: String?) -> String? {
+    guard let schemaString = schemaString, !schemaString.isEmpty, schemaString != "{}" else { return nil }
+    return schemaString
+}
+
+private func preparePromptWithSchema(prompt: String, schemaString: String) -> String {
+    return """
+\(prompt)
+
+[SCHEMA REQUIREMENT]
+Respond ONLY with a valid JSON object strictly conforming to the following JSON schema. Do NOT include markdown code fences, explanation, or commentary outside the JSON:
+\(schemaString)
+"""
+}
+
+/// Records the tool calls of one model turn and reports each one as it happens.
+private final class ToolCallRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [[String: Any]] = []
+    private var onCall: (([String: Any]) -> Void)?
+
+    func begin(onCall: (([String: Any]) -> Void)?) {
+        lock.lock()
+        calls = []
+        self.onCall = onCall
+        lock.unlock()
+    }
+
+    /// Returns false, and records nothing, when the turn already used `limit` calls.
+    func tryRecord(name: String, argumentsJSON: String, limit: Int?) -> Bool {
+        let arguments = argumentsJSON.data(using: .utf8)
+            .flatMap { data in try? JSONSerialization.jsonObject(with: data) } ?? [String: Any]()
+        let call: [String: Any] = [
+            "id": "call_\(UUID().uuidString.prefix(8))",
+            "name": name,
+            "arguments": arguments,
+        ]
+
+        lock.lock()
+        if let limit = limit, calls.count >= limit {
+            lock.unlock()
+            return false
+        }
+        calls.append(call)
+        let listener = onCall
+        lock.unlock()
+
+        listener?(call)
+        return true
+    }
+
+    func snapshot() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+}
+
+/// Sends one `LlmStreamEvent` object. Typed as `JsonObject` so string-only events do not
+/// select the throwing `Encodable` overload of `Channel.send`.
+private func sendLlmEvent(_ event: JsonObject, to events: Channel?) {
+    events?.send(event)
+}
+
+private func sendLlmError(_ error: PluginError, to events: Channel?) {
+    sendLlmEvent(["type": "error", "message": error.message], to: events)
+}
+
+#if canImport(FoundationModels)
+@available(iOS 26.0, *)
+private func buildDynamicSchema(from dict: [String: Any], name: String) -> DynamicGenerationSchema? {
+    let description = dict["description"] as? String
+
+    if let anyOf = (dict["anyOf"] as? [[String: Any]]) ?? (dict["oneOf"] as? [[String: Any]]) {
+        let choices = anyOf.enumerated().compactMap { idx, item in
+            buildDynamicSchema(from: item, name: "\(name)_choice_\(idx)")
+        }
+        guard !choices.isEmpty else { return nil }
+        return DynamicGenerationSchema(name: name, description: description, anyOf: choices)
+    }
+
+    if let enumValues = dict["enum"] as? [String], !enumValues.isEmpty {
+        return DynamicGenerationSchema(name: name, description: description, anyOf: enumValues)
+    }
+
+    let typeName = (dict["type"] as? String)?.lowercased()
+    switch typeName {
+    case "object":
+        let propertiesDict = dict["properties"] as? [String: [String: Any]] ?? [:]
+        let requiredSet = Set(dict["required"] as? [String] ?? [])
+        var properties: [DynamicGenerationSchema.Property] = []
+        for propName in propertiesDict.keys.sorted() {
+            guard let propSpec = propertiesDict[propName],
+                  let propSchema = buildDynamicSchema(from: propSpec, name: "\(name)_\(propName)") else {
+                continue
+            }
+            let propDesc = propSpec["description"] as? String
+            let isOptional = !requiredSet.contains(propName)
+            properties.append(DynamicGenerationSchema.Property(
+                name: propName,
+                description: propDesc,
+                schema: propSchema,
+                isOptional: isOptional
+            ))
+        }
+        return DynamicGenerationSchema(name: name, description: description, properties: properties)
+    case "array":
+        let itemDict = dict["items"] as? [String: Any] ?? ["type": "string"]
+        let itemSchema = buildDynamicSchema(from: itemDict, name: "\(name)_item")
+            ?? DynamicGenerationSchema(type: String.self)
+        let minItems = dict["minItems"] as? Int
+        let maxItems = dict["maxItems"] as? Int
+        return DynamicGenerationSchema(
+            arrayOf: itemSchema,
+            minimumElements: minItems,
+            maximumElements: maxItems
+        )
+    case "integer":
+        return DynamicGenerationSchema(type: Int.self)
+    case "number":
+        return DynamicGenerationSchema(type: Double.self)
+    case "boolean":
+        return DynamicGenerationSchema(type: Bool.self)
+    case "string":
+        return DynamicGenerationSchema(type: String.self)
+    default:
+        if dict["properties"] is [String: Any] {
+            var objDict = dict
+            objDict["type"] = "object"
+            return buildDynamicSchema(from: objDict, name: name)
+        }
+        return nil
+    }
+}
+
+@available(iOS 26.0, *)
+private func buildGenerationSchema(from schemaString: String?) -> GenerationSchema? {
+    guard let schemaString = meaningfulSchema(schemaString),
+          let data = schemaString.data(using: .utf8),
+          let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let root = buildDynamicSchema(from: dict, name: dict["title"] as? String ?? "Response") else {
+        return nil
+    }
+    return try? GenerationSchema(root: root, dependencies: [])
+}
+
+@available(iOS 26.0, *)
+private struct BuiltInTool: FoundationModels.Tool {
+    let name: String
+    let description: String
+    let parameters: GenerationSchema
+    let recorder: ToolCallRecorder
+    let maxCalls: Int?
+    let run: @Sendable (GeneratedContent) async -> String
+
+    func call(arguments: GeneratedContent) async throws -> String {
+        guard recorder.tryRecord(name: name, argumentsJSON: arguments.jsonString, limit: maxCalls) else {
+            return "Tool call limit reached."
+        }
+        return await run(arguments)
+    }
+}
+
+@available(iOS 26.0, *)
+private func toolParameters(name: String, description: String, properties: [DynamicGenerationSchema.Property]) throws -> GenerationSchema {
+    let root = DynamicGenerationSchema(name: "\(name)_args", description: description, properties: properties)
+    return try GenerationSchema(root: root, dependencies: [])
+}
+
+@available(iOS 26.0, *)
+private func imageIndexParameter(imageCount: Int) -> DynamicGenerationSchema.Property {
+    return DynamicGenerationSchema.Property(
+        name: "imageIndex",
+        description: "Zero-based index of the attached image to inspect (0 to \(max(0, imageCount - 1))).",
+        schema: DynamicGenerationSchema(type: Int.self),
+        isOptional: false
+    )
+}
+
+@available(iOS 26.0, *)
+private func readImage(
+    _ arguments: GeneratedContent,
+    images: [ImageSourceArgs],
+    emptyMessage: String,
+    read: (ImageSourceArgs) -> String
+) -> String {
+    let index = (try? arguments.value(Int.self, forProperty: "imageIndex")) ?? 0
+    guard images.indices.contains(index) else {
+        return "Invalid imageIndex \(index). Available range: 0..<\(images.count)."
+    }
+    let output = read(images[index])
+    return output.isEmpty ? emptyMessage : output
+}
+
+private func deviceInfoSummary() -> String {
+    let info = ProcessInfo.processInfo
+    let memoryGB = String(format: "%.1f GB", Double(info.physicalMemory) / 1_073_741_824.0)
+    let thermal: String
+    switch info.thermalState {
+    case .nominal: thermal = "nominal"
+    case .fair: thermal = "fair"
+    case .serious: thermal = "serious"
+    case .critical: thermal = "critical"
+    @unknown default: thermal = "unknown"
+    }
+    return "os=\(info.operatingSystemVersionString), cpuCores=\(info.processorCount), memory=\(memoryGB), "
+        + "thermalState=\(thermal), lowPowerMode=\(info.isLowPowerModeEnabled)"
+}
+
+private let maxClipboardCharacters = 4000
+
+@available(iOS 26.0, *)
+private func buildTools(
+    _ tools: [ResolvedTool],
+    images: [ImageSourceArgs],
+    maxToolCalls: Int?,
+    recorder: ToolCallRecorder
+) throws -> [any FoundationModels.Tool] {
+    return try tools.map { tool in
+        let name = tool.kind.rawValue
+        let description: String
+        let properties: [DynamicGenerationSchema.Property]
+        let run: @Sendable (GeneratedContent) async -> String
+
+        switch tool.kind {
+        case .ocr:
+            description = tool.description ?? "Recognize printed and handwritten text in an attached image by imageIndex."
+            properties = [imageIndexParameter(imageCount: images.count)]
+            run = { arguments in
+                readImage(arguments, images: images, emptyMessage: "No text detected.", read: recognizedTextLines)
+            }
+        case .barcode:
+            description = tool.description ?? "Detect and decode 1D/2D barcodes or QR codes in an attached image by imageIndex."
+            properties = [imageIndexParameter(imageCount: images.count)]
+            run = { arguments in
+                readImage(arguments, images: images, emptyMessage: "No barcodes detected.", read: barcodePayloads)
+            }
+        case .identifyLanguage:
+            description = tool.description ?? "Identify the dominant language (BCP-47 tag) of a text snippet."
+            properties = [DynamicGenerationSchema.Property(
+                name: "text",
+                description: "The text snippet whose language should be identified.",
+                schema: DynamicGenerationSchema(type: String.self),
+                isOptional: false
+            )]
+            run = { arguments in
+                let recognizer = NLLanguageRecognizer()
+                recognizer.processString((try? arguments.value(String.self, forProperty: "text")) ?? "")
+                guard let dominant = recognizer.dominantLanguage else { return "Unable to determine language." }
+                let confidence = recognizer.languageHypotheses(withMaximum: 1)[dominant] ?? 0.0
+                return "language=\(dominant.rawValue), confidence=\(String(format: "%.2f", confidence))"
+            }
+        case .currentDatetime:
+            description = tool.description ?? "Get the current local date, time, timezone, and user locale."
+            properties = []
+            run = { _ in
+                let formatter = ISO8601DateFormatter()
+                formatter.timeZone = TimeZone.current
+                formatter.formatOptions = [.withInternetDateTime, .withTimeZone]
+                return "iso8601=\(formatter.string(from: Date())), timezone=\(TimeZone.current.identifier), locale=\(Locale.current.identifier)"
+            }
+        case .readClipboard:
+            description = tool.description ?? "Read the current plain-text contents of the system clipboard."
+            properties = []
+            run = { _ in
+                let text = (await MainActor.run { UIPasteboard.general.string } ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty {
+                    return "Clipboard is empty or does not contain plain text."
+                }
+                if text.count > maxClipboardCharacters {
+                    return String(text.prefix(maxClipboardCharacters)) + "\n...[truncated]"
+                }
+                return text
+            }
+        case .deviceInfo:
+            description = tool.description ?? "Get OS version, CPU count, memory, thermal state, and low-power mode status."
+            properties = []
+            run = { _ in deviceInfoSummary() }
+        }
+
+        return BuiltInTool(
+            name: name,
+            description: description,
+            parameters: try toolParameters(name: name, description: description, properties: properties),
+            recorder: recorder,
+            maxCalls: maxToolCalls,
+            run: run
+        )
+    }
+}
+
+@available(iOS 26.0, *)
+private func makeSystemLanguageModel(modelTarget: String?, useCase: String?) throws -> SystemLanguageModel {
+    var isContentTagging = useCase?.lowercased() == "contenttagging"
+
+    switch modelTarget?.lowercased() {
+    case nil, "system":
+        break
+    case "content-tagging", "contenttagging":
+        isContentTagging = true
+    case "private-cloud-compute":
+        throw invalidArguments("The 'private-cloud-compute' model target has no public API on iOS. Use 'system' or 'content-tagging'.")
+    case let other?:
+        throw invalidArguments("Unknown model target '\(other)'. Use 'system' or 'content-tagging'.")
+    }
+
+    let model = SystemLanguageModel(useCase: isContentTagging ? .contentTagging : .general, guardrails: .default)
+    if case .unavailable(let reason) = model.availability {
+        throw llmNotAvailable(String(describing: reason))
+    }
+    return model
+}
+
+@available(iOS 26.0, *)
+private func samplingMode(topP: Double?, topK: Int?, seed: UInt64?) throws -> GenerationOptions.SamplingMode? {
+    switch (topP, topK) {
+    case (.some, .some):
+        throw invalidArguments("topP and topK cannot be combined; FoundationModels samples with one or the other")
+    case (.some(let probability), nil):
+        guard probability > 0 && probability <= 1 else { throw invalidArguments("topP must be greater than 0 and at most 1") }
+        return .random(probabilityThreshold: probability, seed: seed)
+    case (nil, .some(let k)):
+        guard k > 0 else { throw invalidArguments("topK must be greater than 0") }
+        return .random(top: k, seed: seed)
+    case (nil, nil):
+        // A probability threshold of 1 samples from the whole distribution, which is the
+        // default behaviour, but makes the seed apply.
+        return seed.map { value in .random(probabilityThreshold: 1, seed: value) }
+    }
+}
+
+@available(iOS 26.0, *)
+private func mapGenerationError(_ error: LanguageModelSession.GenerationError) -> PluginError {
+    let message = error.localizedDescription
+    switch error {
+    case .exceededContextWindowSize:
+        return PluginError(code: "LLM_CONTEXT_EXCEEDED", message: message, details: ["reason": message])
+    case .guardrailViolation, .refusal:
+        return PluginError(code: "LLM_CONTENT_FILTERED", message: message)
+    case .assetsUnavailable:
+        return llmNotAvailable(message)
+    default:
+        return llmGenerationFailed(message)
+    }
+}
+
+private func mapLlmError(_ error: Error) -> PluginError {
+    if let pluginError = error as? PluginError {
+        return pluginError
+    }
+    if #available(iOS 26.0, *) {
+        if let generationError = error as? LanguageModelSession.GenerationError {
+            return mapGenerationError(generationError)
+        }
+        if let toolError = error as? LanguageModelSession.ToolCallError {
+            let message = toolError.localizedDescription
+            return PluginError(
+                code: "LLM_TOOL_EXECUTION_FAILED",
+                message: message,
+                details: ["toolName": toolError.tool.name, "reason": message]
+            )
+        }
+    }
+    return llmGenerationFailed(error.localizedDescription)
+}
+
+private struct LlmUsage {
+    let promptTokens: Int
+    let completionTokens: Int
+
+    var json: [String: Any] {
+        return [
+            "promptTokens": promptTokens,
+            "completionTokens": completionTokens,
+            "totalTokens": promptTokens + completionTokens,
+        ]
+    }
+}
+
+/// Counts tokens with the model's own tokenizer. The prompt count covers the whole
+/// transcript (instructions, history, tool calls and outputs), which is what the model read.
+@available(iOS 26.0, *)
+private func llmUsage(model: SystemLanguageModel, session: LanguageModelSession, completion: String) async -> LlmUsage? {
+    guard #available(iOS 26.4, *) else { return nil }
+    guard let total = try? await model.tokenCount(for: session.transcript),
+          let completionTokens = try? await model.tokenCount(for: completion) else {
+        return nil
+    }
+    return LlmUsage(promptTokens: max(0, total - completionTokens), completionTokens: completionTokens)
+}
+
+@available(iOS 26.0, *)
+private final class LlmSessionEntry {
+    let session: LanguageModelSession
+    let model: SystemLanguageModel
+    let options: GenerationOptions
+    let recorder: ToolCallRecorder
+    let requiresTool: Bool
+
+    init(session: LanguageModelSession, model: SystemLanguageModel, options: GenerationOptions, recorder: ToolCallRecorder, requiresTool: Bool) {
+        self.session = session
+        self.model = model
+        self.options = options
+        self.recorder = recorder
+        self.requiresTool = requiresTool
+    }
+}
+
+@available(iOS 26.0, *)
+private struct LlmTurn {
+    let session: LanguageModelSession
+    let model: SystemLanguageModel
+    let prompt: String
+    let responseSchema: String?
+    let options: GenerationOptions
+    let recorder: ToolCallRecorder
+}
+
+/// Runs one model turn and returns the `LlmGenerateResult` object. With `events`, it also
+/// sends `LlmStreamEvent` objects: text deltas as they are generated, each tool call, and a
+/// final `done` event.
+@available(iOS 26.0, *)
+private func runLlmTurn(_ turn: LlmTurn, events: Channel?) async throws -> [String: Any] {
+    turn.recorder.begin(onCall: events.map { channel in
+        { call in sendLlmEvent(["type": "toolCall", "toolCall": call], to: channel) }
+    })
+
+    let content: String
+    if let schema = buildGenerationSchema(from: turn.responseSchema) {
+        let response = try await turn.session.respond(to: turn.prompt, schema: schema, options: turn.options)
+        content = response.content.jsonString
+        sendLlmEvent(["type": "delta", "content": content], to: events)
+    } else if let schemaString = meaningfulSchema(turn.responseSchema) {
+        let prompt = preparePromptWithSchema(prompt: turn.prompt, schemaString: schemaString)
+        content = sanitizeJSONOutput(try await turn.session.respond(to: prompt, options: turn.options).content)
+        sendLlmEvent(["type": "delta", "content": content], to: events)
+    } else if let events = events {
+        var streamed = ""
+        for try await snapshot in turn.session.streamResponse(to: turn.prompt, options: turn.options) {
+            let text = snapshot.content
+            if text.hasPrefix(streamed) && text.count > streamed.count {
+                sendLlmEvent(["type": "delta", "content": String(text.dropFirst(streamed.count))], to: events)
+            }
+            streamed = text
+        }
+        content = streamed
+    } else {
+        content = try await turn.session.respond(to: turn.prompt, options: turn.options).content
+    }
+
+    let usage = await llmUsage(model: turn.model, session: turn.session, completion: content)
+    var finishReason = "stop"
+    if let limit = turn.options.maximumResponseTokens, let usage = usage, usage.completionTokens >= limit {
+        finishReason = "length"
+    }
+
+    var result: [String: Any] = [
+        "content": content,
+        "model": llmModelID,
+        "finishReason": finishReason,
+        "toolCalls": turn.recorder.snapshot(),
+    ]
+    var done: [String: Any] = ["type": "done", "content": content, "finishReason": finishReason]
+    if let usage = usage {
+        result["usage"] = usage.json
+        done["usage"] = usage.json
+    }
+    sendLlmEvent(done, to: events)
+    return result
+}
+#else
+private func mapLlmError(_ error: Error) -> PluginError {
+    return (error as? PluginError) ?? llmGenerationFailed(error.localizedDescription)
+}
+#endif
 
 // MARK: - Plugin Implementation
 
 class DeviceAiPlugin: Plugin {
-    private class StreamingSpeechSession {
-        let audioEngine: AVAudioEngine
-        let recognitionRequest: SFSpeechAudioBufferRecognitionRequest
-        let recognitionTask: SFSpeechRecognitionTask
-        var lastResult: RecognitionResult?
-
-        init(
-            audioEngine: AVAudioEngine,
-            recognitionRequest: SFSpeechAudioBufferRecognitionRequest,
-            recognitionTask: SFSpeechRecognitionTask
-        ) {
-            self.audioEngine = audioEngine
-            self.recognitionRequest = recognitionRequest
-            self.recognitionTask = recognitionTask
-        }
-    }
-
-    private var speechRecognizer: SFSpeechRecognizer?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-    private var audioEngine: AVAudioEngine?
-    private var activeSessions: [String: SFSpeechRecognitionTask] = [:]
-    private var streamingSessions: [String: StreamingSpeechSession] = [:]
     private let speechSynthesizer = AVSpeechSynthesizer()
 
-    // Live-session state. Mirrors `crates/device-ai/src/speech_live_ctrl.rs`
-    // (see SpeechLiveConstants below) — update both together.
-    private var liveTimer: Timer?
-    private var liveStartedAt: Date?
-    private var liveLastResultAt: Date?
-    private var liveBestText: String = ""
-    private var liveEndAudioSentAt: Date?
-    private var liveInvoke: Invoke?
+    // Speech state is only touched on the main queue.
+    private var liveRecognition: LiveRecognition?
+    private var pendingStreamStops: [String: [Invoke]] = [:]
+    private var finishedStreams: [String: Result<RecognitionResult, PluginError>] = [:]
+    private var fileRecognitionTasks: [String: SFSpeechRecognitionTask] = [:]
 
-    /// Timing constants for live speech recognition.
-    ///
-    /// Mirrors `speech_live_ctrl.rs` (SILENCE_LIMIT / NO_SPEECH_LIMIT /
-    /// HARD_CAP / FINAL_GRACE). Keep the values in sync with the Rust module.
-    private enum SpeechLiveConstants {
-        /// End-of-utterance silence (partial results stopped arriving) after
-        /// text was seen → send `endAudio`.
-        static let silenceLimit: TimeInterval = 1.2
-        /// Hard budget without any recognized text → "no speech" error.
-        static let noSpeechLimit: TimeInterval = 8
-        /// Hard cap on total session length → finalize with `endAudio`.
-        static let hardCap: TimeInterval = 30
-        /// Grace after `endAudio` for the final result to arrive.
-        static let finalGrace: TimeInterval = 10
-        /// Decision-loop tick.
-        static let tick: TimeInterval = 0.5
-    }
+    // LLM sessions are only touched on Tauri's serial IPC queue.
+    private var llmSessions: [String: AnyObject] = [:]
 
     // MARK: - Capabilities
 
-    @objc public func getCapabilities(_ invoke: Invoke) throws {
-        let speechRecognizerAvailable = SFSpeechRecognizer()?.isAvailable ?? false
-
-        let capabilities = Capabilities(
-            speechRecognition: FeatureStatus(
-                available: speechRecognizerAvailable,
-                onDevice: true,
-                requiresPermission: true,
-                supportedLanguages: SFSpeechRecognizer.supportedLocales().map { $0.identifier }
-            ),
-            speechSynthesis: FeatureStatus(
-                available: true,
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: AVSpeechSynthesisVoice.speechVoices().map { $0.language }
-            ),
-            textRecognition: FeatureStatus(
-                available: true,
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            ),
-            barcodeDetection: FeatureStatus(
-                available: true,
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            ),
-            faceDetection: FeatureStatus(
-                available: true,
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            ),
-            imageClassification: FeatureStatus(
-                available: true,
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            ),
-            languageIdentification: FeatureStatus(
-                available: true,
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            ),
-            translation: FeatureStatus(
-                available: false, // Translation API requires iOS 14+ and async downloading
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            ),
-            languageModel: FeatureStatus(
-                available: false, // Runtime availability checked via llmCheckAvailability
-                onDevice: true,
-                requiresPermission: false,
-                supportedLanguages: nil
-            )
-        )
-
-        invoke.resolve(capabilities)
+    @objc public func getCapabilities(_ invoke: Invoke) {
+        Task {
+            invoke.resolve(await currentCapabilities())
+        }
     }
 
     // MARK: - Speech Recognition
 
-    @objc public func speechRecognize(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SpeechRecognizeArgs.self)
-        let languageCode = args.options?.language ?? Locale.current.identifier
+    @objc public func speechRecognize(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(SpeechRecognizeArgs.self) else { return }
+        let options = args.options
 
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: languageCode)) else {
-            invoke.reject(speechRecognitionFailed("Speech recognizer not available for language: \(languageCode)"))
-            return
-        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
 
-        guard recognizer.isAvailable else {
-            invoke.reject(featureNotAvailable("speechRecognition"))
-            return
-        }
+            let recognizer: SFSpeechRecognizer
+            do {
+                recognizer = try makeSpeechRecognizer(language: options?.language)
+            } catch {
+                invoke.reject(pluginError(from: error, code: "SPEECH_RECOGNITION_FAILED"))
+                return
+            }
 
-        // Request authorization
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            DispatchQueue.main.async {
-                switch status {
-                case .authorized:
-                    self?.performSpeechRecognition(invoke: invoke, recognizer: recognizer)
-                case .denied, .restricted:
-                    invoke.reject(permissionDenied("speechRecognition"))
-                case .notDetermined:
-                    invoke.reject(PluginError(code: "PERMISSION_REQUIRED", message: "Speech recognition permission not determined"))
-                @unknown default:
-                    invoke.reject(speechRecognitionFailed("Unknown authorization status"))
+            switch options?.audioSource {
+            case .none, .some(.microphone):
+                self.recognizeFromMicrophone(recognizer: recognizer, continuous: options?.continuous ?? false, invoke: invoke)
+            case .some(.filePath(let path)):
+                guard FileManager.default.isReadableFile(atPath: path) else {
+                    invoke.reject(invalidArguments("Audio file not found or not readable: \(path)"))
+                    return
                 }
+                self.recognizeFile(at: URL(fileURLWithPath: path), removeWhenDone: false, recognizer: recognizer, invoke: invoke)
+            case .some(.base64(let encoded)):
+                guard let data = Data(base64Encoded: encoded) else {
+                    invoke.reject(invalidArguments("audioSource.base64 is not valid base64"))
+                    return
+                }
+                self.recognizeAudioData(data, recognizer: recognizer, invoke: invoke)
+            case .some(.bytes(let bytes)):
+                self.recognizeAudioData(Data(bytes), recognizer: recognizer, invoke: invoke)
             }
         }
     }
 
-    private func performSpeechRecognition(invoke: Invoke, recognizer: SFSpeechRecognizer) {
-        audioEngine = AVAudioEngine()
-        guard let audioEngine = audioEngine else {
-            invoke.reject(speechRecognitionFailed("Failed to create audio engine"))
-            return
+    private func recognizeFromMicrophone(recognizer: SFSpeechRecognizer, continuous: Bool, invoke: Invoke) {
+        authorizeSpeech(needsMicrophone: true) { [weak self] error in
+            guard let self = self else { return }
+            if let error = error {
+                invoke.reject(error)
+                return
+            }
+            guard self.liveRecognition == nil else {
+                invoke.reject(speechRecognizerBusy())
+                return
+            }
+
+            let live = LiveRecognition(
+                id: UUID().uuidString,
+                recognizer: recognizer,
+                continuous: continuous,
+                onTranscript: { _ in },
+                onFinish: { [weak self] outcome in
+                    self?.liveRecognition = nil
+                    invoke.settle(outcome)
+                }
+            )
+            self.startLiveRecognition(live, invoke: invoke)
         }
+    }
 
-        recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
-        guard let recognitionRequest = recognitionRequest else {
-            invoke.reject(speechRecognitionFailed("Failed to create recognition request"))
-            return
-        }
-
-        // Partial results are required: with `false` the recognizer only
-        // reports a final result after `endAudio`, so silence detection
-        // (which is what sends `endAudio`) would never fire.
-        recognitionRequest.shouldReportPartialResults = true
-
-        // Configure audio session
-        let audioSession = AVAudioSession.sharedInstance()
+    private func startLiveRecognition(_ live: LiveRecognition, invoke: Invoke, onStarted: () -> Void = {}) {
         do {
-            try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+            try live.start()
+            liveRecognition = live
+            onStarted()
         } catch {
-            invoke.reject(speechRecognitionFailed("Failed to configure audio session: \(error.localizedDescription)"))
-            return
+            invoke.reject(pluginError(from: error, code: "SPEECH_RECOGNITION_FAILED"))
         }
+    }
 
-        let inputNode = audioEngine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
-            recognitionRequest.append(buffer)
-        }
-
-        audioEngine.prepare()
-
+    private func recognizeAudioData(_ data: Data, recognizer: SFSpeechRecognizer, invoke: Invoke) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("speech-\(UUID().uuidString).wav")
         do {
-            try audioEngine.start()
+            try data.write(to: url)
         } catch {
-            invoke.reject(speechRecognitionFailed("Failed to start audio engine: \(error.localizedDescription)"))
+            invoke.reject(speechRecognitionFailed("Failed to write the audio to a temporary file: \(error.localizedDescription)"))
             return
         }
+        recognizeFile(at: url, removeWhenDone: true, recognizer: recognizer, invoke: invoke)
+    }
 
-        // Live-session bookkeeping (reset per session).
-        liveInvoke = invoke
-        liveBestText = ""
-        liveLastResultAt = nil
-        liveEndAudioSentAt = nil
-        liveStartedAt = Date()
+    private func recognizeFile(at url: URL, removeWhenDone: Bool, recognizer: SFSpeechRecognizer, invoke: Invoke) {
+        let cleanUp = {
+            if removeWhenDone {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
 
-        recognitionTask = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
-            var isFinal = false
+        authorizeSpeech(needsMicrophone: false) { [weak self] error in
+            guard let self = self else { return }
+            if let error = error {
+                cleanUp()
+                invoke.reject(error)
+                return
+            }
 
-            if let result = result {
-                isFinal = result.isFinal
+            let request = SFSpeechURLRecognitionRequest(url: url)
+            request.shouldReportPartialResults = false
+            recognizer.queue = .main
+            let taskID = UUID().uuidString
 
-                if isFinal {
-                    self?.finishLiveSession()
+            self.fileRecognitionTasks[taskID] = recognizer.recognitionTask(with: request) { [weak self] result, error in
+                guard let self = self, self.fileRecognitionTasks[taskID] != nil else { return }
 
-                    let bestTranscription = result.bestTranscription
-                    let alternatives = result.transcriptions.dropFirst().prefix(3).map { transcription in
-                        RecognitionAlternative(
-                            text: transcription.formattedString,
-                            confidence: 0.8 // SFSpeechRecognitionResult doesn't expose per-transcription confidence
-                        )
+                if let result = result, result.isFinal {
+                    let recognized = recognitionResult(from: result)
+                    if recognized.hasText {
+                        invoke.resolve(recognized)
+                    } else {
+                        invoke.reject(noSpeechDetected())
                     }
-
-                    let recognitionResult = RecognitionResult(
-                        text: bestTranscription.formattedString,
-                        confidence: 0.9, // SFSpeechRecognitionResult doesn't expose overall confidence
-                        isFinal: true,
-                        alternatives: Array(alternatives)
-                    )
-
-                    invoke.resolve(recognitionResult)
+                } else if let error = error {
+                    invoke.reject(isNoSpeechError(error) ? noSpeechDetected() : speechRecognitionFailed(error.localizedDescription))
                 } else {
-                    // Track the best partial so a late final result never
-                    // discards the user's input.
-                    self?.liveBestText = result.bestTranscription.formattedString
-                    self?.liveLastResultAt = Date()
+                    return
                 }
-            }
 
-            if let error = error, !isFinal {
-                self?.finishLiveSession()
-                invoke.reject(speechRecognitionFailed(error.localizedDescription))
+                self.fileRecognitionTasks[taskID] = nil
+                cleanUp()
             }
         }
-
-        // Decision loop (mirrors `speech_live_ctrl.rs`): silence detection,
-        // no-speech budget, hard cap, final-result grace.
-        liveTimer = Timer.scheduledTimer(withTimeInterval: SpeechLiveConstants.tick, repeats: true) { [weak self] _ in
-            self?.liveTimerTick()
-        }
     }
 
-    /// One decision-loop tick for live speech recognition.
-    ///
-    /// Mirrors `speech_live_ctrl::next_action` (see SpeechLiveConstants).
-    private func liveTimerTick() {
-        guard let startedAt = liveStartedAt else { return }
-        let now = Date()
+    @objc public func speechRecognizeStart(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(SpeechRecognizeStartArgs.self) else { return }
+        let options = args.options
+        let channel = args.onTranscript
 
-        // Grace after `endAudio`: prefer resolving with the best accumulated
-        // text over dropping the user's input.
-        if let sentAt = liveEndAudioSentAt {
-            if now.timeIntervalSince(sentAt) >= SpeechLiveConstants.finalGrace {
-                let text = liveBestText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty, let invoke = liveInvoke {
-                    finishLiveSession()
-                    invoke.resolve(RecognitionResult(
-                        text: liveBestText,
-                        confidence: 0.9,
-                        isFinal: true,
-                        alternatives: []
-                    ))
-                } else {
-                    rejectLiveSession(speechRecognitionFailed("Speech recognition timed out"))
-                }
+        if let source = options?.audioSource, !source.isMicrophone {
+            invoke.reject(invalidArguments("speechRecognizeStart only listens to the microphone. Use speechRecognize for audio files."))
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            let recognizer: SFSpeechRecognizer
+            do {
+                recognizer = try makeSpeechRecognizer(language: options?.language)
+            } catch {
+                invoke.reject(pluginError(from: error, code: "SPEECH_RECOGNITION_FAILED"))
+                return
             }
-            return
-        }
 
-        let elapsed = now.timeIntervalSince(startedAt)
-        let haveText = !liveBestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-        // Silence after speech → end of utterance → send `endAudio`.
-        if haveText, let lastResultAt = liveLastResultAt,
-           now.timeIntervalSince(lastResultAt) >= SpeechLiveConstants.silenceLimit {
-            recognitionRequest?.endAudio()
-            liveEndAudioSentAt = now
-            return
-        }
-
-        // No speech at all within the budget → honest "no speech" error.
-        if !haveText && elapsed >= SpeechLiveConstants.noSpeechLimit {
-            rejectLiveSession(PluginError(code: "NO_SPEECH_DETECTED", message: "No speech detected"))
-            return
-        }
-
-        // Hard cap: continuous speech → finalize with what we have.
-        if elapsed >= SpeechLiveConstants.hardCap {
-            recognitionRequest?.endAudio()
-            liveEndAudioSentAt = now
-        }
-    }
-
-    /// Resolves or rejects the pending live-session invoke and stops the
-    /// engine/timer. Call exactly once per session.
-    private func finishLiveSession() {
-        liveTimer?.invalidate()
-        liveTimer = nil
-        liveInvoke = nil
-        audioEngine?.stop()
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-        recognitionTask = nil
-        liveStartedAt = nil
-        liveLastResultAt = nil
-        liveEndAudioSentAt = nil
-    }
-
-    /// Rejects the live-session invoke and tears the session down.
-    private func rejectLiveSession(_ error: PluginError) {
-        guard let invoke = liveInvoke else { return }
-        finishLiveSession()
-        invoke.reject(error)
-    }
-
-    @objc public func speechRecognizeStart(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SpeechRecognizeArgs.self)
-        let languageCode = args.options?.language ?? Locale.current.identifier
-
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: languageCode)) else {
-            invoke.reject(speechRecognitionFailed("Speech recognizer not available for language: \(languageCode)"))
-            return
-        }
-
-        guard recognizer.isAvailable else {
-            invoke.reject(featureNotAvailable("speechRecognition"))
-            return
-        }
-
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            DispatchQueue.main.async {
+            authorizeSpeech(needsMicrophone: true) { error in
                 guard let self = self else { return }
-                guard status == .authorized else {
-                    invoke.reject(permissionDenied("speechRecognition"))
+                if let error = error {
+                    invoke.reject(error)
                     return
                 }
-
-                let engine = AVAudioEngine()
-                let request = SFSpeechAudioBufferRecognitionRequest()
-                request.shouldReportPartialResults = true
-
-                let audioSession = AVAudioSession.sharedInstance()
-                do {
-                    try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
-                    try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-                } catch {
-                    invoke.reject(speechRecognitionFailed("Failed to configure audio session: \(error.localizedDescription)"))
-                    return
-                }
-
-                let inputNode = engine.inputNode
-                let recordingFormat = inputNode.outputFormat(forBus: 0)
-                inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
-                    request.append(buffer)
-                }
-
-                engine.prepare()
-                do {
-                    try engine.start()
-                } catch {
-                    invoke.reject(speechRecognitionFailed("Failed to start audio engine: \(error.localizedDescription)"))
+                guard self.liveRecognition == nil else {
+                    invoke.reject(speechRecognizerBusy())
                     return
                 }
 
                 let sessionId = UUID().uuidString
-
-                let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                    guard let self = self else { return }
-                    if let result = result {
-                        let bestTranscription = result.bestTranscription
-                        let isFinal = result.isFinal
-                        let alternatives = result.transcriptions.dropFirst().prefix(3).map {
-                            RecognitionAlternative(text: $0.formattedString, confidence: 0.8)
-                        }
-                        let recResult = RecognitionResult(
-                            text: bestTranscription.formattedString,
-                            confidence: 0.9,
-                            isFinal: isFinal,
-                            alternatives: Array(alternatives)
-                        )
-                        self.streamingSessions[sessionId]?.lastResult = recResult
-
-                        self.trigger("plugin:device-ai-apis:speech-transcript", data: [
-                            "sessionId": sessionId,
-                            "text": bestTranscription.formattedString,
-                            "confidence": 0.9,
-                            "isFinal": isFinal,
-                            "alternatives": alternatives.map { ["text": $0.text, "confidence": $0.confidence] }
-                        ])
+                let wantsInterimResults = options?.interimResults ?? false
+                let live = LiveRecognition(
+                    id: sessionId,
+                    recognizer: recognizer,
+                    continuous: options?.continuous ?? false,
+                    onTranscript: { result in
+                        guard result.isFinal || wantsInterimResults else { return }
+                        sendTranscript(result, sessionId: sessionId, to: channel)
+                    },
+                    onFinish: { [weak self] outcome in
+                        self?.finishStream(sessionId: sessionId, outcome: outcome, channel: channel)
                     }
-                }
-
-                self.streamingSessions[sessionId] = StreamingSpeechSession(
-                    audioEngine: engine,
-                    recognitionRequest: request,
-                    recognitionTask: task
                 )
-
-                invoke.resolve(sessionId)
+                self.startLiveRecognition(live, invoke: invoke) {
+                    invoke.resolve(sessionId)
+                }
             }
         }
     }
 
-    @objc public func speechRecognizeStop(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SpeechRecognizeStopArgs.self)
-        guard let session = streamingSessions.removeValue(forKey: args.sessionId) else {
-            invoke.reject(speechRecognitionFailed("Speech session not found: \(args.sessionId)"))
-            return
+    /// Ends a streaming session. A failure is delivered to the channel as an empty final
+    /// transcript; the error itself is returned by `speechRecognizeStop`.
+    private func finishStream(sessionId: String, outcome: Result<RecognitionResult, PluginError>, channel: Channel) {
+        liveRecognition = nil
+        if case .failure = outcome {
+            sendTranscript(.empty, sessionId: sessionId, to: channel)
         }
 
-        session.audioEngine.stop()
-        session.audioEngine.inputNode.removeTap(onBus: 0)
-        session.recognitionRequest.endAudio()
-        session.recognitionTask.cancel()
+        if let waiting = pendingStreamStops.removeValue(forKey: sessionId) {
+            waiting.forEach { invoke in invoke.settle(outcome) }
+        } else {
+            finishedStreams[sessionId] = outcome
+        }
+    }
 
-        let result = session.lastResult ?? RecognitionResult(
-            text: "",
-            confidence: 0.0,
-            isFinal: true,
-            alternatives: []
-        )
-        invoke.resolve(result)
+    @objc public func speechRecognizeStop(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(SpeechRecognizeStopArgs.self) else { return }
+        let sessionId = args.sessionId
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+
+            if let outcome = self.finishedStreams.removeValue(forKey: sessionId) {
+                invoke.settle(outcome)
+                return
+            }
+
+            guard let live = self.liveRecognition, live.id == sessionId else {
+                invoke.reject(PluginError(
+                    code: "INVALID_SESSION_ID",
+                    message: "Speech session not found: \(sessionId)",
+                    details: ["sessionId": sessionId]
+                ))
+                return
+            }
+
+            self.pendingStreamStops[sessionId, default: []].append(invoke)
+            live.stop()
+        }
     }
 
     // MARK: - Speech Synthesis
 
-    @objc public func speechSynthesize(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SpeechSynthesizeArgs.self)
+    @objc public func speechSynthesize(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(SpeechSynthesizeArgs.self) else { return }
 
         let utterance = AVSpeechUtterance(string: args.text)
 
@@ -931,44 +2072,38 @@ class DeviceAiPlugin: Plugin {
             utterance.volume = volume
         }
 
-        // Flush any in-flight utterance so rapid consecutive calls don't
-        // accumulate a playback queue. The Android path uses
-        // TextToSpeech.QUEUE_FLUSH for the same effect; without this the
-        // AVSpeechSynthesizer default is to enqueue.
+        // Flush any in-flight utterance so rapid consecutive calls don't accumulate a
+        // playback queue, like Android's TextToSpeech.QUEUE_FLUSH.
         speechSynthesizer.stopSpeaking(at: .immediate)
         speechSynthesizer.speak(utterance)
-        invoke.resolve([:])
+        invoke.resolve()
     }
 
-    @objc public func speechGetVoices(_ invoke: Invoke) throws {
-        let voices = AVSpeechSynthesisVoice.speechVoices().map { voice -> Voice in
-            let quality: String?
-            switch voice.quality {
-            case .enhanced:
-                quality = "enhanced"
-            case .premium:
-                quality = "premium"
-            default:
-                quality = "default"
-            }
+    private func voiceQuality(_ voice: AVSpeechSynthesisVoice) -> String {
+        if #available(iOS 16.0, *), voice.quality == .premium {
+            return "premium"
+        }
+        return voice.quality == .enhanced ? "enhanced" : "default"
+    }
 
-            let gender: String?
-            switch voice.gender {
-            case .male:
-                gender = "male"
-            case .female:
-                gender = "female"
-            default:
-                gender = "neutral"
-            }
+    private func voiceGender(_ voice: AVSpeechSynthesisVoice) -> String? {
+        switch voice.gender {
+        case .male: return "male"
+        case .female: return "female"
+        default: return nil
+        }
+    }
 
-            return Voice(
+    @objc public func speechGetVoices(_ invoke: Invoke) {
+        let defaultVoiceID = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())?.identifier
+        let voices = AVSpeechSynthesisVoice.speechVoices().map { voice in
+            Voice(
                 id: voice.identifier,
                 name: voice.name,
                 language: voice.language,
-                isDefault: voice.identifier == AVSpeechSynthesisVoice.currentLanguageCode(),
-                quality: quality,
-                gender: gender
+                isDefault: voice.identifier == defaultVoiceID,
+                quality: voiceQuality(voice),
+                gender: voiceGender(voice)
             )
         }
 
@@ -977,1182 +2112,497 @@ class DeviceAiPlugin: Plugin {
 
     // MARK: - Vision
 
-    @objc public func visionRecognizeText(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(VisionRecognizeTextArgs.self) else {
-            invoke.reject(PluginError(code: "INVALID_ARGUMENTS", message: "Invalid arguments for text recognition"))
+    @objc public func visionRecognizeText(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(VisionRecognizeTextArgs.self) else { return }
+        guard let image = loadImage(from: args.image) else {
+            invoke.reject(invalidImageData())
             return
         }
 
-        guard let cgImage = loadImage(from: args.image) else {
-            invoke.reject(PluginError(code: "INVALID_IMAGE_DATA", message: "Failed to load image"))
-            return
-        }
-
-        let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-
-        let request = VNRecognizeTextRequest { request, error in
-            if let error = error {
-                invoke.reject(PluginError(code: "TEXT_RECOGNITION_FAILED", message: error.localizedDescription))
-                return
-            }
-
-            guard let observations = request.results as? [VNRecognizedTextObservation] else {
-                invoke.reject(PluginError(code: "TEXT_RECOGNITION_FAILED", message: "No text found"))
-                return
-            }
-
-            var fullText = ""
-            var blocks: [TextBlock] = []
-
-            for observation in observations {
-                guard let topCandidate = observation.topCandidates(1).first else { continue }
-
-                let bbox = observation.boundingBox
-                let boundingBox = BoundingBox(
-                    x: Float(bbox.origin.x),
-                    y: Float(bbox.origin.y),
-                    width: Float(bbox.size.width),
-                    height: Float(bbox.size.height)
-                )
-
-                let line = TextLine(text: topCandidate.string, boundingBox: boundingBox)
-                let block = TextBlock(
-                    text: topCandidate.string,
-                    boundingBox: boundingBox,
-                    lines: [line],
-                    confidence: topCandidate.confidence
-                )
-                blocks.append(block)
-                fullText += topCandidate.string + "\n"
-            }
-
-            let result = TextRecognitionResult(text: fullText.trimmingCharacters(in: .whitespacesAndNewlines), blocks: blocks)
-            invoke.resolve(result)
-        }
-
-        // Configure recognition level
-        if let recognitionLevel = args.options?.recognitionLevel {
-            switch recognitionLevel {
-            case "fast":
-                request.recognitionLevel = VNRequestTextRecognitionLevel.fast
-            case "accurate":
-                request.recognitionLevel = VNRequestTextRecognitionLevel.accurate
-            default:
-                request.recognitionLevel = VNRequestTextRecognitionLevel.accurate
-            }
-        } else {
-            request.recognitionLevel = VNRequestTextRecognitionLevel.accurate
-        }
-
-        // Configure languages
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = args.options?.recognitionLevel == "fast" ? .fast : .accurate
         if let languages = args.options?.languages, !languages.isEmpty {
             request.recognitionLanguages = languages
         }
 
         do {
-            try requestHandler.perform([request])
+            try imageRequestHandler(for: image).perform([request])
         } catch {
-            invoke.reject(PluginError(code: "TEXT_RECOGNITION_FAILED", message: error.localizedDescription))
-        }
-    }
-
-    @objc public func visionDetectBarcodes(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(VisionDetectBarcodesArgs.self) else {
-            invoke.reject(PluginError(code: "INVALID_ARGUMENTS", message: "Invalid arguments for barcode detection"))
+            invoke.reject(imageProcessingFailed(error.localizedDescription))
             return
         }
 
-        guard let cgImage = loadImage(from: args.image) else {
-            invoke.reject(PluginError(code: "INVALID_IMAGE_DATA", message: "Failed to load image"))
+        let blocks: [TextBlock] = (request.results ?? []).compactMap { observation in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            let boundingBox = topLeftBoundingBox(fromVision: observation.boundingBox)
+            return TextBlock(
+                text: candidate.string,
+                boundingBox: boundingBox,
+                lines: [TextLine(text: candidate.string, boundingBox: boundingBox)],
+                confidence: candidate.confidence
+            )
+        }
+
+        invoke.resolve(TextRecognitionResult(text: blocks.map { block in block.text }.joined(separator: "\n"), blocks: blocks))
+    }
+
+    @objc public func visionDetectBarcodes(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(VisionDetectBarcodesArgs.self) else { return }
+        guard let image = loadImage(from: args.image) else {
+            invoke.reject(invalidImageData())
             return
         }
 
-        let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-
-        let request = VNDetectBarcodesRequest { request, error in
-            if let error = error {
-                invoke.reject(PluginError(code: "BARCODE_DETECTION_FAILED", message: error.localizedDescription))
-                return
-            }
-
-            guard let observations = request.results as? [VNBarcodeObservation] else {
-                invoke.resolve([Barcode]())
-                return
-            }
-
-            let barcodes: [Barcode] = observations.compactMap { observation in
-                let bbox = observation.boundingBox
-                let boundingBox = BoundingBox(
-                    x: Float(bbox.origin.x),
-                    y: Float(bbox.origin.y),
-                    width: Float(bbox.size.width),
-                    height: Float(bbox.size.height)
-                )
-
-                let format = self.symbologyToString(observation.symbology)
-                let rawValue = observation.payloadStringValue ?? ""
-
-                return Barcode(format: format, rawValue: rawValue, boundingBox: boundingBox)
-            }
-
-            invoke.resolve(barcodes)
-        }
-
-        do {
-            try requestHandler.perform([request])
-        } catch {
-            invoke.reject(PluginError(code: "BARCODE_DETECTION_FAILED", message: error.localizedDescription))
-        }
-    }
-
-    @objc public func visionDetectFaces(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(VisionDetectFacesArgs.self) else {
-            invoke.reject(PluginError(code: "INVALID_ARGUMENTS", message: "Invalid arguments for face detection"))
-            return
-        }
-
-        guard let cgImage = loadImage(from: args.image) else {
-            invoke.reject(PluginError(code: "INVALID_IMAGE_DATA", message: "Failed to load image"))
-            return
-        }
-
-        let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-
-        let request = VNDetectFaceLandmarksRequest { request, error in
-            if let error = error {
-                invoke.reject(PluginError(code: "FACE_DETECTION_FAILED", message: error.localizedDescription))
-                return
-            }
-
-            guard let observations = request.results as? [VNFaceObservation] else {
-                invoke.resolve([Face]())
-                return
-            }
-
-            let detectLandmarks = args.options?.detectLandmarks ?? false
-
-            let faces: [Face] = observations.map { observation in
-                let bbox = observation.boundingBox
-                let boundingBox = BoundingBox(
-                    x: Float(bbox.origin.x),
-                    y: Float(bbox.origin.y),
-                    width: Float(bbox.size.width),
-                    height: Float(bbox.size.height)
-                )
-
-                var landmarks: FaceLandmarks? = nil
-                if detectLandmarks, let faceLandmarks = observation.landmarks {
-                    landmarks = FaceLandmarks(
-                        leftEye: faceLandmarks.leftEye?.normalizedPoints.first.map { Point(x: Float($0.x), y: Float($0.y)) },
-                        rightEye: faceLandmarks.rightEye?.normalizedPoints.first.map { Point(x: Float($0.x), y: Float($0.y)) },
-                        nose: faceLandmarks.nose?.normalizedPoints.first.map { Point(x: Float($0.x), y: Float($0.y)) },
-                        mouthLeft: faceLandmarks.outerLips?.normalizedPoints.first.map { Point(x: Float($0.x), y: Float($0.y)) },
-                        mouthRight: faceLandmarks.outerLips?.normalizedPoints.last.map { Point(x: Float($0.x), y: Float($0.y)) }
-                    )
-                }
-
-                return Face(
-                    boundingBox: boundingBox,
-                    landmarks: landmarks,
-                    attributes: nil,
-                    rollAngle: observation.roll?.floatValue,
-                    yawAngle: observation.yaw?.floatValue
-                )
-            }
-
-            invoke.resolve(faces)
-        }
-
-        do {
-            try requestHandler.perform([request])
-        } catch {
-            invoke.reject(PluginError(code: "FACE_DETECTION_FAILED", message: error.localizedDescription))
-        }
-    }
-
-    @objc public func visionClassifyImage(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(VisionClassifyImageArgs.self) else {
-            invoke.reject(PluginError(code: "INVALID_ARGUMENTS", message: "Invalid arguments for image classification"))
-            return
-        }
-
-        guard let cgImage = loadImage(from: args.image) else {
-            invoke.reject(PluginError(code: "INVALID_IMAGE_DATA", message: "Failed to load image"))
-            return
-        }
-
-        let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-
-        let request = VNClassifyImageRequest { request, error in
-            if let error = error {
-                invoke.reject(PluginError(code: "IMAGE_CLASSIFICATION_FAILED", message: error.localizedDescription))
-                return
-            }
-
-            guard let observations = request.results as? [VNClassificationObservation] else {
-                invoke.resolve([Classification]())
-                return
-            }
-
-            let maxResults = args.options?.maxResults ?? 10
-            let minConfidence = args.options?.minConfidence ?? 0.1
-
-            let classifications: [Classification] = observations
-                .filter { $0.confidence >= minConfidence }
-                .prefix(maxResults)
-                .map { Classification(identifier: $0.identifier, confidence: $0.confidence) }
-
-            invoke.resolve(classifications)
-        }
-
-        do {
-            try requestHandler.perform([request])
-        } catch {
-            invoke.reject(PluginError(code: "IMAGE_CLASSIFICATION_FAILED", message: error.localizedDescription))
-        }
-    }
-
-    // MARK: - Vision Helpers
-
-    private func sanitizeJSONOutput(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.starts(with: "```") {
-            if let firstNewline = trimmed.firstIndex(of: "\n") {
-                trimmed = String(trimmed[firstNewline...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if trimmed.hasSuffix("```") {
-                trimmed = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return trimmed
-    }
-
-    private func preparePromptWithSchema(prompt: String, schemaString: String?) -> String {
-        guard let schemaString, !schemaString.isEmpty, schemaString != "{}" else { return prompt }
-        return """
-\(prompt)
-
-[SCHEMA REQUIREMENT]
-Respond ONLY with a valid JSON object strictly conforming to the following JSON schema. Do NOT include markdown code fences, explanation, or commentary outside the JSON:
-\(schemaString)
-"""
-    }
-
-    #if canImport(FoundationModels)
-    @available(iOS 26.0, *)
-    private func buildDynamicSchema(from dict: [String: Any], name: String) -> DynamicGenerationSchema? {
-        let description = dict["description"] as? String
-
-        if let anyOf = (dict["anyOf"] as? [[String: Any]]) ?? (dict["oneOf"] as? [[String: Any]]) {
-            let choices = anyOf.enumerated().compactMap { idx, item in
-                buildDynamicSchema(from: item, name: "\(name)_choice_\(idx)")
-            }
-            guard !choices.isEmpty else { return nil }
-            return DynamicGenerationSchema(name: name, description: description, anyOf: choices)
-        }
-
-        if let enumValues = dict["enum"] as? [String], !enumValues.isEmpty {
-            return DynamicGenerationSchema(name: name, description: description, anyOf: enumValues)
-        }
-
-        let typeName = (dict["type"] as? String)?.lowercased()
-        switch typeName {
-        case "object":
-            let propertiesDict = dict["properties"] as? [String: [String: Any]] ?? [:]
-            let requiredSet = Set(dict["required"] as? [String] ?? [])
-            var properties: [DynamicGenerationSchema.Property] = []
-            for propName in propertiesDict.keys.sorted() {
-                guard let propSpec = propertiesDict[propName],
-                      let propSchema = buildDynamicSchema(from: propSpec, name: "\(name)_\(propName)") else {
-                    continue
-                }
-                let propDesc = propSpec["description"] as? String
-                let isOptional = !requiredSet.contains(propName)
-                properties.append(DynamicGenerationSchema.Property(
-                    name: propName,
-                    description: propDesc,
-                    schema: propSchema,
-                    isOptional: isOptional
-                ))
-            }
-            return DynamicGenerationSchema(name: name, description: description, properties: properties)
-        case "array":
-            let itemDict = dict["items"] as? [String: Any] ?? ["type": "string"]
-            let itemSchema = buildDynamicSchema(from: itemDict, name: "\(name)_item")
-                ?? DynamicGenerationSchema(type: String.self)
-            let minItems = dict["minItems"] as? Int
-            let maxItems = dict["maxItems"] as? Int
-            return DynamicGenerationSchema(
-                arrayOf: itemSchema,
-                minimumElements: minItems,
-                maximumElements: maxItems
-            )
-        case "integer":
-            return DynamicGenerationSchema(type: Int.self)
-        case "number":
-            return DynamicGenerationSchema(type: Double.self)
-        case "boolean":
-            return DynamicGenerationSchema(type: Bool.self)
-        case "string":
-            return DynamicGenerationSchema(type: String.self)
-        default:
-            if dict["properties"] is [String: Any] {
-                var objDict = dict
-                objDict["type"] = "object"
-                return buildDynamicSchema(from: objDict, name: name)
-            }
-            return nil
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private func buildGenerationSchema(from schemaString: String?) -> GenerationSchema? {
-        guard let schemaString, !schemaString.isEmpty, schemaString != "{}",
-              let data = schemaString.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let root = buildDynamicSchema(from: dict, name: dict["title"] as? String ?? "Response") else {
-            return nil
-        }
-        return try? GenerationSchema(root: root, dependencies: [])
-    }
-
-    private final class ToolCallRecorder: @unchecked Sendable {
-        private let lock = NSLock()
-        private var calls: [[String: Any]] = []
-
-        func record(name: String, arguments: [String: Any]) {
-            let call: [String: Any] = [
-                "id": "call_\(UUID().uuidString.prefix(8))",
-                "name": name,
-                "arguments": arguments,
-            ]
-            lock.lock()
-            calls.append(call)
-            lock.unlock()
-        }
-
-        func snapshot() -> [[String: Any]] {
-            lock.lock()
-            defer { lock.unlock() }
-            return calls
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private struct ImagePerceptionTool: FoundationModels.Tool {
-        let name: String
-        let description: String
-        let imageSources: [ImageSourceArgs]
-        let mode: String
-        let recorder: ToolCallRecorder
-        let maxCalls: Int?
-        let execute: @Sendable (ImageSourceArgs) -> String
-
-        var parameters: GenerationSchema {
-            let prop = DynamicGenerationSchema.Property(
-                name: "imageIndex",
-                description: "Zero-based index of the attached image to inspect (0 to \(max(0, imageSources.count - 1))).",
-                schema: DynamicGenerationSchema(type: Int.self),
-                isOptional: false
-            )
-            let root = DynamicGenerationSchema(
-                name: "\(name)_args",
-                description: description,
-                properties: [prop]
-            )
-            return try! GenerationSchema(root: root, dependencies: [])
-        }
-
-        func call(arguments: GeneratedContent) async throws -> String {
-            if let maxCalls, recorder.snapshot().count >= maxCalls {
-                return "Tool call limit reached."
-            }
-            let idx = (try? arguments.value(Int.self, forProperty: "imageIndex")) ?? 0
-            guard idx >= 0, idx < imageSources.count else {
-                return "Invalid imageIndex \(idx). Available range: 0..<\(imageSources.count)."
-            }
-            recorder.record(name: name, arguments: ["imageIndex": idx])
-            let result = execute(imageSources[idx])
-            if mode == "ocr" {
-                return result.isEmpty ? "No text detected." : result
-            }
-            return result.isEmpty ? "No barcodes detected." : result
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private struct IdentifyLanguageTool: FoundationModels.Tool {
-        let name = "identify_language"
-        let description: String
-        let recorder: ToolCallRecorder
-        let maxCalls: Int?
-
-        var parameters: GenerationSchema {
-            let prop = DynamicGenerationSchema.Property(
-                name: "text",
-                description: "The text snippet whose language should be identified.",
-                schema: DynamicGenerationSchema(type: String.self),
-                isOptional: false
-            )
-            let root = DynamicGenerationSchema(
-                name: "identify_language_args",
-                description: description,
-                properties: [prop]
-            )
-            return try! GenerationSchema(root: root, dependencies: [])
-        }
-
-        func call(arguments: GeneratedContent) async throws -> String {
-            if let maxCalls, recorder.snapshot().count >= maxCalls {
-                return "Tool call limit reached."
-            }
-            let text = (try? arguments.value(String.self, forProperty: "text")) ?? ""
-            recorder.record(name: name, arguments: ["textLength": text.count])
-            let recognizer = NLLanguageRecognizer()
-            recognizer.processString(text)
-            guard let dominant = recognizer.dominantLanguage else {
-                return "Unable to determine language."
-            }
-            let confidence = recognizer.languageHypotheses(withMaximum: 1)[dominant] ?? 0.0
-            return "language=\(dominant.rawValue), confidence=\(String(format: "%.2f", confidence))"
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private struct CurrentDateTimeTool: FoundationModels.Tool {
-        let name = "current_datetime"
-        let description: String
-        let recorder: ToolCallRecorder
-        let maxCalls: Int?
-
-        var parameters: GenerationSchema {
-            let root = DynamicGenerationSchema(
-                name: "current_datetime_args",
-                description: description,
-                properties: []
-            )
-            return try! GenerationSchema(root: root, dependencies: [])
-        }
-
-        func call(arguments: GeneratedContent) async throws -> String {
-            if let maxCalls, recorder.snapshot().count >= maxCalls {
-                return "Tool call limit reached."
-            }
-            recorder.record(name: name, arguments: [:])
-            let formatter = ISO8601DateFormatter()
-            formatter.timeZone = TimeZone.current
-            formatter.formatOptions = [.withInternetDateTime, .withTimeZone]
-            let iso = formatter.string(from: Date())
-            let tz = TimeZone.current.identifier
-            let locale = Locale.current.identifier
-            return "iso8601=\(iso), timezone=\(tz), locale=\(locale)"
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private struct ReadClipboardTool: FoundationModels.Tool {
-        let name = "read_clipboard"
-        let description: String
-        let recorder: ToolCallRecorder
-        let maxCalls: Int?
-
-        var parameters: GenerationSchema {
-            let root = DynamicGenerationSchema(
-                name: "read_clipboard_args",
-                description: description,
-                properties: []
-            )
-            return try! GenerationSchema(root: root, dependencies: [])
-        }
-
-        func call(arguments: GeneratedContent) async throws -> String {
-            if let maxCalls, recorder.snapshot().count >= maxCalls {
-                return "Tool call limit reached."
-            }
-            let rawText = await MainActor.run { UIPasteboard.general.string } ?? ""
-            let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            recorder.record(name: name, arguments: ["charCount": trimmed.count])
-            if trimmed.isEmpty {
-                return "Clipboard is empty or does not contain plain text."
-            }
-            let maxChars = 4000
-            if trimmed.count > maxChars {
-                return String(trimmed.prefix(maxChars)) + "\n...[truncated]"
-            }
-            return trimmed
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private struct DeviceInfoTool: FoundationModels.Tool {
-        let name = "device_info"
-        let description: String
-        let recorder: ToolCallRecorder
-        let maxCalls: Int?
-
-        var parameters: GenerationSchema {
-            let root = DynamicGenerationSchema(
-                name: "device_info_args",
-                description: description,
-                properties: []
-            )
-            return try! GenerationSchema(root: root, dependencies: [])
-        }
-
-        func call(arguments: GeneratedContent) async throws -> String {
-            if let maxCalls, recorder.snapshot().count >= maxCalls {
-                return "Tool call limit reached."
-            }
-            recorder.record(name: name, arguments: [:])
-            let info = ProcessInfo.processInfo
-            let memoryGB = String(format: "%.1f GB", Double(info.physicalMemory) / 1_073_741_824.0)
-            let thermal: String
-            switch info.thermalState {
-            case .nominal: thermal = "nominal"
-            case .fair: thermal = "fair"
-            case .serious: thermal = "serious"
-            case .critical: thermal = "critical"
-            @unknown default: thermal = "unknown"
-            }
-            return "os=\(info.operatingSystemVersionString), cpuCores=\(info.processorCount), memory=\(memoryGB), thermalState=\(thermal), lowPowerMode=\(info.isLowPowerModeEnabled)"
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private func buildPerceptionTools(
-        from toolDTOs: [ToolArgs]?,
-        toolChoice: String?,
-        images: [ImageSourceArgs]?,
-        maxToolCalls: Int?,
-        recorder: ToolCallRecorder
-    ) -> [any FoundationModels.Tool] {
-        guard toolChoice != "none",
-              let toolDTOs, !toolDTOs.isEmpty else {
-            return []
-        }
-        let imageList = images ?? []
-
-        var result: [any FoundationModels.Tool] = []
-        var seenModes: Set<String> = []
-        for tool in toolDTOs {
-            let toolName = (tool.name ?? tool.type).lowercased()
-            if (toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr") && !seenModes.contains("ocr") && !imageList.isEmpty {
-                seenModes.insert("ocr")
-                result.append(ImagePerceptionTool(
-                    name: "ocr",
-                    description: tool.description ?? "Recognize printed and handwritten text in an attached image by imageIndex.",
-                    imageSources: imageList,
-                    mode: "ocr",
-                    recorder: recorder,
-                    maxCalls: maxToolCalls,
-                    execute: { [self] src in self.executeOCR(from: src) }
-                ))
-            } else if (toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode") && !seenModes.contains("barcode") && !imageList.isEmpty {
-                seenModes.insert("barcode")
-                result.append(ImagePerceptionTool(
-                    name: "barcode",
-                    description: tool.description ?? "Detect and decode 1D/2D barcodes or QR codes in an attached image by imageIndex.",
-                    imageSources: imageList,
-                    mode: "barcode",
-                    recorder: recorder,
-                    maxCalls: maxToolCalls,
-                    execute: { [self] src in self.executeBarcode(from: src) }
-                ))
-            } else if (toolName == "identify_language" || toolName == "language_id" || tool.type == "identify_language") && !seenModes.contains("identify_language") {
-                seenModes.insert("identify_language")
-                result.append(IdentifyLanguageTool(
-                    description: tool.description ?? "Identify the dominant language (BCP-47 tag) of a text snippet.",
-                    recorder: recorder,
-                    maxCalls: maxToolCalls
-                ))
-            } else if (toolName == "current_datetime" || toolName == "datetime" || tool.type == "current_datetime") && !seenModes.contains("current_datetime") {
-                seenModes.insert("current_datetime")
-                result.append(CurrentDateTimeTool(
-                    description: tool.description ?? "Get the current local date, time, timezone, and user locale.",
-                    recorder: recorder,
-                    maxCalls: maxToolCalls
-                ))
-            } else if (toolName == "read_clipboard" || toolName == "clipboard" || tool.type == "read_clipboard") && !seenModes.contains("read_clipboard") {
-                seenModes.insert("read_clipboard")
-                result.append(ReadClipboardTool(
-                    description: tool.description ?? "Read the current plain-text contents of the system clipboard.",
-                    recorder: recorder,
-                    maxCalls: maxToolCalls
-                ))
-            } else if (toolName == "device_info" || toolName == "system_info" || tool.type == "device_info") && !seenModes.contains("device_info") {
-                seenModes.insert("device_info")
-                result.append(DeviceInfoTool(
-                    description: tool.description ?? "Get OS version, CPU count, memory, thermal state, and low-power mode status.",
-                    recorder: recorder,
-                    maxCalls: maxToolCalls
-                ))
-            }
-        }
-        return result
-    }
-    #endif
-
-    private func executeOCR(from source: ImageSourceArgs) -> String {
-        guard let cgImage = loadImage(from: source) else { return "" }
-        let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        do {
-            try requestHandler.perform([request])
-            let observations = request.results ?? []
-            let lines = observations.compactMap { $0.topCandidates(1).first?.string }
-            return lines.joined(separator: "\n")
-        } catch {
-            return ""
-        }
-    }
-
-    private func executeBarcode(from source: ImageSourceArgs) -> String {
-        guard let cgImage = loadImage(from: source) else { return "" }
-        let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        let requestedFormats = Set(args.options?.formats ?? [])
         let request = VNDetectBarcodesRequest()
+        let symbologies = requestedFormats.flatMap(barcodeSymbologies)
+        if !symbologies.isEmpty {
+            request.symbologies = symbologies
+        }
+
         do {
-            try requestHandler.perform([request])
-            let observations = request.results ?? []
-            let payloads = observations.compactMap { $0.payloadStringValue }
-            return payloads.joined(separator: ", ")
+            try imageRequestHandler(for: image).perform([request])
         } catch {
-            return ""
+            invoke.reject(imageProcessingFailed(error.localizedDescription))
+            return
         }
+
+        let barcodes: [Barcode] = (request.results ?? []).compactMap { observation in
+            let decoded = barcodeFormatAndValue(symbology: observation.symbology, payload: observation.payloadStringValue ?? "")
+            guard requestedFormats.isEmpty || requestedFormats.contains(decoded.format) else { return nil }
+            return Barcode(
+                format: decoded.format,
+                rawValue: decoded.rawValue,
+                boundingBox: topLeftBoundingBox(fromVision: observation.boundingBox)
+            )
+        }
+
+        invoke.resolve(barcodes)
     }
 
-    private func loadImage(from source: ImageSourceArgs) -> CGImage? {
-        if let base64 = source.base64 {
-            guard let data = Data(base64Encoded: base64),
-                  let uiImage = UIImage(data: data) else {
-                return nil
-            }
-            return uiImage.cgImage
+    @objc public func visionDetectFaces(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(VisionDetectFacesArgs.self) else { return }
+        guard let image = loadImage(from: args.image) else {
+            invoke.reject(invalidImageData())
+            return
         }
 
-        if let filePath = source.filePath {
-            guard let uiImage = UIImage(contentsOfFile: filePath) else {
-                return nil
-            }
-            return uiImage.cgImage
+        let detectLandmarks = args.options?.detectLandmarks ?? false
+        let classifyAttributes = args.options?.classifyAttributes ?? false
+        let request: VNImageBasedRequest = detectLandmarks ? VNDetectFaceLandmarksRequest() : VNDetectFaceRectanglesRequest()
+
+        do {
+            try imageRequestHandler(for: image).perform([request])
+        } catch {
+            invoke.reject(imageProcessingFailed(error.localizedDescription))
+            return
         }
 
-        if let bytes = source.bytes {
-            guard let uiImage = UIImage(data: Data(bytes)) else {
-                return nil
-            }
-            return uiImage.cgImage
+        let observations = (request.results as? [VNFaceObservation]) ?? []
+        let attributeCandidates = classifyAttributes && !observations.isEmpty ? detectFaceAttributes(in: image) : []
+
+        let faces: [Face] = observations.map { observation in
+            let faceBox = observation.boundingBox
+            return Face(
+                boundingBox: topLeftBoundingBox(fromVision: faceBox),
+                landmarks: detectLandmarks ? observation.landmarks.map { landmarks in faceLandmarks(landmarks, faceBox: faceBox) } : nil,
+                attributes: classifyAttributes ? matchingAttributes(for: faceBox, in: attributeCandidates) : nil,
+                rollAngle: observation.roll.map { roll in degrees(fromRadians: roll) },
+                yawAngle: observation.yaw.map { yaw in degrees(fromRadians: yaw) }
+            )
         }
 
-        return nil
+        invoke.resolve(faces)
     }
 
-    private func symbologyToString(_ symbology: VNBarcodeSymbology) -> String {
-        switch symbology {
-        case .aztec: return "aztec"
-        case .code39, .code39Checksum, .code39FullASCII, .code39FullASCIIChecksum:
-            return "code_39"
-        case .code93, .code93i:
-            return "code_93"
-        case .code128:
-            return "code_128"
-        case .dataMatrix:
-            return "data_matrix"
-        case .ean8:
-            return "ean_8"
-        case .ean13:
-            return "ean_13"
-        case .i2of5, .i2of5Checksum, .itf14:
-            return "itf"
-        case .pdf417: return "pdf417"
-        case .qr: return "qr_code"
-        case .upce: return "upc_e"
-        case .codabar: return "codabar"
-        case .gs1DataBar, .gs1DataBarExpanded, .gs1DataBarLimited:
-            return "upc_a"
-        case .microPDF417:
-            return "pdf417"
-        case .microQR:
-            return "qr_code"
-        default:
-            return "qr_code"
+    @objc public func visionClassifyImage(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(VisionClassifyImageArgs.self) else { return }
+        guard let image = loadImage(from: args.image) else {
+            invoke.reject(invalidImageData())
+            return
         }
+
+        let request = VNClassifyImageRequest()
+        do {
+            try imageRequestHandler(for: image).perform([request])
+        } catch {
+            invoke.reject(imageProcessingFailed(error.localizedDescription))
+            return
+        }
+
+        let maxResults = args.options?.maxResults ?? 10
+        let minConfidence = args.options?.minConfidence ?? 0.1
+        let classifications: [Classification] = (request.results ?? [])
+            .filter { observation in observation.confidence >= minConfidence }
+            .sorted { a, b in a.confidence > b.confidence }
+            .prefix(maxResults)
+            .map { observation in Classification(identifier: observation.identifier, confidence: observation.confidence) }
+
+        invoke.resolve(classifications)
     }
 
     // MARK: - Text Processing
 
-    @objc public func textIdentifyLanguage(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(TextIdentifyLanguageArgs.self) else {
-            invoke.reject(PluginError(code: "INVALID_ARGUMENTS", message: "Invalid arguments for language identification"))
-            return
-        }
+    @objc public func textIdentifyLanguage(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(TextIdentifyLanguageArgs.self) else { return }
 
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(args.text)
 
-        guard let domLanguage = recognizer.dominantLanguage else {
-            invoke.reject(PluginError(code: "LANGUAGE_IDENTIFICATION_FAILED", message: "Could not identify language"))
+        guard let dominant = recognizer.dominantLanguage else {
+            invoke.reject(PluginError(code: "TEXT_PROCESSING_FAILED", message: "Could not identify the language of the text"))
             return
         }
 
         let hypotheses = recognizer.languageHypotheses(withMaximum: 5)
-        var alternatives: [LanguageAlternative] = []
-        var primaryConfidence: Float = 1.0
+        let alternatives = hypotheses
+            .filter { language, _ in language != dominant }
+            .map { language, confidence in LanguageAlternative(language: language.rawValue, confidence: Float(confidence)) }
+            .sorted { a, b in a.confidence > b.confidence }
 
-        for (lang, confidence) in hypotheses {
-            let langCode = lang.rawValue
-            if langCode == domLanguage.rawValue {
-                primaryConfidence = Float(confidence)
-            } else {
-                alternatives.append(LanguageAlternative(language: langCode, confidence: Float(confidence)))
-            }
-        }
-
-        // Sort alternatives by confidence
-        alternatives.sort { $0.confidence > $1.confidence }
-
-        let result = LanguageIdentificationResult(
-            language: domLanguage.rawValue,
-            confidence: primaryConfidence,
+        invoke.resolve(LanguageIdentificationResult(
+            language: dominant.rawValue,
+            confidence: Float(hypotheses[dominant] ?? 1.0),
             alternatives: alternatives
-        )
-
-        invoke.resolve(result)
-    }
-
-    @objc public func textCheckTranslationAvailability(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(TextCheckTranslationAvailabilityArgs.self) else {
-            invoke.reject(PluginError(
-                code: "INVALID_ARGUMENTS",
-                message: "Invalid arguments: from and to are required"
-            ))
-            return
-        }
-
-        #if canImport(Translation)
-        if #available(iOS 18.0, *) {
-            let source = Locale.Language(identifier: args.from)
-            let target = Locale.Language(identifier: args.to)
-
-            Task {
-                let availability = LanguageAvailability()
-                let status = await availability.status(from: source, to: target)
-                let statusStr: String
-                switch status {
-                case .installed:
-                    statusStr = "installed"
-                case .supported:
-                    statusStr = "supported"
-                case .unsupported:
-                    statusStr = "unsupported"
-                @unknown default:
-                    statusStr = "unsupported"
-                }
-
-                invoke.resolve(TranslationAvailabilityResult(
-                    status: statusStr,
-                    sourceLanguage: args.from,
-                    targetLanguage: args.to
-                ))
-            }
-            return
-        }
-        #endif
-
-        invoke.resolve(TranslationAvailabilityResult(
-            status: "unsupported",
-            sourceLanguage: args.from,
-            targetLanguage: args.to
         ))
     }
 
-    @objc public func textTranslate(_ invoke: Invoke) throws {
-        guard let args = try? invoke.parseArgs(TextTranslateArgs.self) else {
-            invoke.reject(PluginError(code: "INVALID_ARGUMENTS", message: "Invalid arguments: text, from, and to are required"))
-            return
-        }
-
-        if args.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            invoke.resolve(TranslationResult(
-                translatedText: "",
-                sourceLanguage: args.from,
-                targetLanguage: args.to
-            ))
-            return
-        }
+    @objc public func textCheckTranslationAvailability(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(TextCheckTranslationAvailabilityArgs.self) else { return }
 
         #if canImport(Translation)
+        // textTranslate needs TranslationSession(installedSource:target:), which is iOS 26+,
+        // so earlier versions report every pair as unsupported.
         if #available(iOS 26.0, *) {
-            let source = Locale.Language(identifier: args.from)
-            let target = Locale.Language(identifier: args.to)
-
             Task {
-                let availability = LanguageAvailability()
-                let status = await availability.status(from: source, to: target)
-
-                if status == .unsupported {
-                    invoke.reject(PluginError(
-                        code: "LANGUAGE_NOT_SUPPORTED",
-                        message: "Language pair from '\(args.from)' to '\(args.to)' is not supported for on-device translation"
-                    ))
-                    return
+                let status = await LanguageAvailability().status(
+                    from: Locale.Language(identifier: args.from),
+                    to: Locale.Language(identifier: args.to)
+                )
+                let statusName: String
+                switch status {
+                case .installed: statusName = "installed"
+                case .supported: statusName = "supported"
+                case .unsupported: statusName = "unsupported"
+                @unknown default: statusName = "unsupported"
                 }
-
-                do {
-                    let session = TranslationSession(installedSource: source, target: target)
-                    let result = try await session.translate(args.text)
-                    invoke.resolve(TranslationResult(
-                        translatedText: result.targetText,
-                        sourceLanguage: args.from,
-                        targetLanguage: args.to
-                    ))
-                } catch TranslationError.notInstalled {
-                    invoke.reject(PluginError(
-                        code: "MODEL_NOT_INSTALLED",
-                        message: "Translation model for '\(args.from)' to '\(args.to)' is not installed on this device",
-                        details: [
-                            "modelType": "translation",
-                            "sourceLanguage": args.from,
-                            "targetLanguage": args.to
-                        ]
-                    ))
-                } catch TranslationError.unsupportedSourceLanguage {
-                    invoke.reject(PluginError(
-                        code: "LANGUAGE_NOT_SUPPORTED",
-                        message: "Source language '\(args.from)' is not supported for on-device translation"
-                    ))
-                } catch TranslationError.unsupportedTargetLanguage {
-                    invoke.reject(PluginError(
-                        code: "LANGUAGE_NOT_SUPPORTED",
-                        message: "Target language '\(args.to)' is not supported for on-device translation"
-                    ))
-                } catch TranslationError.unsupportedLanguagePairing {
-                    invoke.reject(PluginError(
-                        code: "LANGUAGE_NOT_SUPPORTED",
-                        message: "Translation pair from '\(args.from)' to '\(args.to)' is not supported"
-                    ))
-                } catch {
-                    invoke.reject(PluginError(
-                        code: "TRANSLATION_FAILED",
-                        message: "Translation failed: \(error.localizedDescription)"
-                    ))
-                }
+                invoke.resolve(TranslationAvailabilityResult(status: statusName, sourceLanguage: args.from, targetLanguage: args.to))
             }
             return
         }
         #endif
 
-        invoke.reject(featureNotAvailable("translation requires iOS 26+"))
+        invoke.resolve(TranslationAvailabilityResult(status: "unsupported", sourceLanguage: args.from, targetLanguage: args.to))
     }
+
+    @objc public func textTranslate(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(TextTranslateArgs.self) else { return }
+
+        if args.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            invoke.resolve(TranslationResult(translatedText: "", sourceLanguage: args.from, targetLanguage: args.to))
+            return
+        }
+
+        #if canImport(Translation)
+        if #available(iOS 26.0, *) {
+            Task {
+                invoke.settle(await translate(args))
+            }
+            return
+        }
+        #endif
+
+        invoke.reject(featureNotAvailable("translation (requires iOS 26 or later)"))
+    }
+
+    #if canImport(Translation)
+    @available(iOS 26.0, *)
+    private func translate(_ args: TextTranslateArgs) async -> Result<TranslationResult, PluginError> {
+        let source = Locale.Language(identifier: args.from)
+        let target = Locale.Language(identifier: args.to)
+        let pairDetails = ["sourceLanguage": args.from, "targetLanguage": args.to]
+
+        if await LanguageAvailability().status(from: source, to: target) == .unsupported {
+            return .failure(languageNotSupported(args.to, message: "Translation from '\(args.from)' to '\(args.to)' is not supported on this device"))
+        }
+
+        do {
+            let response = try await TranslationSession(installedSource: source, target: target).translate(args.text)
+            return .success(TranslationResult(translatedText: response.targetText, sourceLanguage: args.from, targetLanguage: args.to))
+        } catch TranslationError.notInstalled {
+            return .failure(PluginError(
+                code: "MODEL_NOT_INSTALLED",
+                message: "The translation model for '\(args.from)' to '\(args.to)' is not installed on this device",
+                details: pairDetails.merging(["modelType": "translation"]) { current, _ in current }
+            ))
+        } catch TranslationError.unsupportedSourceLanguage {
+            return .failure(languageNotSupported(args.from, message: "Source language '\(args.from)' is not supported for translation"))
+        } catch TranslationError.unsupportedTargetLanguage {
+            return .failure(languageNotSupported(args.to, message: "Target language '\(args.to)' is not supported for translation"))
+        } catch TranslationError.unsupportedLanguagePairing {
+            return .failure(languageNotSupported(args.to, message: "Translation from '\(args.from)' to '\(args.to)' is not supported"))
+        } catch {
+            return .failure(PluginError(code: "TRANSLATION_FAILED", message: "Translation failed: \(error.localizedDescription)"))
+        }
+    }
+    #endif
 
     // MARK: - LLM (FoundationModels)
 
-    #if canImport(FoundationModels)
-    private var llmSessions: [String: Any] = [:]
-    #endif
-
-    @objc public func llmCheckAvailability(_ invoke: Invoke) throws {
+    @objc public func llmCheckAvailability(_ invoke: Invoke) {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let model = SystemLanguageModel(guardrails: .default)
-            switch model.availability {
+            switch SystemLanguageModel.default.availability {
             case .available:
                 invoke.resolve(["available": true])
             case .unavailable(let reason):
                 invoke.resolve(["available": false, "reason": String(describing: reason)])
-            @unknown default:
-                invoke.resolve(["available": false, "reason": "Unknown availability status"])
             }
-        } else {
-            invoke.resolve(["available": false, "reason": "Requires iOS 26 or later"])
+            return
         }
+        invoke.resolve(["available": false, "reason": "Requires iOS 26 or later"])
         #else
         invoke.resolve(["available": false, "reason": "FoundationModels not available (requires iOS 26 SDK)"])
         #endif
     }
 
-    @objc public func llmGetModelInfo(_ invoke: Invoke) throws {
+    @objc public func llmGetModelInfo(_ invoke: Invoke) {
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            invoke.resolve([
-                "id": "apple-foundation-model",
-                "name": "Apple Foundation Model",
-                "provider": "apple-foundationmodels",
-                "contextWindow": 4096,
-                "onDevice": true,
-                "capabilities": [
-                    "streaming": true,
-                    "systemPrompts": true,
-                    "temperatureControl": true,
-                    "maxTokensControl": true,
-                    "seedSupport": true,
-                    "topPSupport": false,
-                    "topKSupport": true,
-                    "summarize": true,
-                    "rewrite": true,
-                    "multimodal": true,
-                    "structuredOutput": true,
-                    "toolCalling": true,
-                ] as [String: Any],
-                "availableTargets": [
-                    [
-                        "id": "system",
-                        "name": "Apple Foundation Models (On-Device)",
-                        "contextWindow": 4096,
-                        "onDevice": true
-                    ],
-                    [
-                        "id": "content-tagging",
-                        "name": "Apple Foundation Models (Content Tagging)",
-                        "contextWindow": 4096,
-                        "onDevice": true
-                    ],
-                    [
-                        "id": "private-cloud-compute",
-                        "name": "Apple Foundation Models (Private Cloud Compute)",
-                        "contextWindow": 32768,
-                        "onDevice": false
-                    ]
-                ] as [[String: Any]],
-            ] as [String: Any])
-        } else {
+        guard #available(iOS 26.0, *) else {
             invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
+            return
         }
+
+        let generalContext = SystemLanguageModel.default.contextSize
+        let taggingContext = SystemLanguageModel(useCase: .contentTagging).contextSize
+        invoke.resolve([
+            "id": llmModelID,
+            "name": "Apple Foundation Model",
+            "provider": "apple-foundationmodels",
+            "contextWindow": generalContext,
+            "onDevice": true,
+            "capabilities": [
+                "streaming": true,
+                "systemPrompts": true,
+                "temperatureControl": true,
+                "maxTokensControl": true,
+                "seedSupport": true,
+                "topPSupport": true,
+                "topKSupport": true,
+                "summarize": true,
+                "rewrite": true,
+                "multimodal": false,
+                "structuredOutput": true,
+                "toolCalling": true,
+            ] as [String: Any],
+            "availableTargets": [
+                [
+                    "id": "system",
+                    "name": "Apple Foundation Models (On-Device)",
+                    "contextWindow": generalContext,
+                    "onDevice": true,
+                ],
+                [
+                    "id": "content-tagging",
+                    "name": "Apple Foundation Models (Content Tagging)",
+                    "contextWindow": taggingContext,
+                    "onDevice": true,
+                ],
+            ] as [[String: Any]],
+        ] as [String: Any])
         #else
         invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
         #endif
     }
 
-    @available(iOS 26.0, *)
-    private func makeSystemLanguageModel(
-        modelTarget: String? = nil,
-        useCase: String? = nil
-    ) -> SystemLanguageModel {
-        let normalizedUseCase = (useCase ?? "").lowercased()
-        let normalizedTarget = (modelTarget ?? "").lowercased()
-        let resolvedUseCase: SystemLanguageModel.UseCase =
-            (normalizedUseCase == "contenttagging" || normalizedTarget == "content-tagging" || normalizedTarget == "contenttagging")
-            ? .contentTagging
-            : .general
-        return SystemLanguageModel(useCase: resolvedUseCase, guardrails: .default)
+    @objc public func llmGenerate(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmGenerateArgs.self) else { return }
+        startGeneration(args.options, events: nil, invoke: invoke)
     }
 
-    @objc public func llmGenerate(_ invoke: Invoke) throws {
+    @objc public func llmGenerateStream(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmGenerateStreamArgs.self) else { return }
+        startGeneration(args.options, events: args.onEvent, invoke: invoke)
+    }
+
+    private func failLlm(_ error: Error, events: Channel?, invoke: Invoke) {
+        let mapped = mapLlmError(error)
+        sendLlmError(mapped, to: events)
+        invoke.reject(mapped)
+    }
+
+    private func startGeneration(_ options: LlmGenerateOptionsInner, events: Channel?, invoke: Invoke) {
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            let args = try invoke.parseArgs(LlmGenerateArgs.self)
-            let model = self.makeSystemLanguageModel(
-                modelTarget: args.options.modelTarget,
-                useCase: args.options.useCase
+        guard #available(iOS 26.0, *) else {
+            failLlm(llmNotAvailable("Requires iOS 26 or later"), events: events, invoke: invoke)
+            return
+        }
+
+        do {
+            let images = options.images ?? []
+            let model = try makeSystemLanguageModel(modelTarget: options.modelTarget, useCase: options.useCase)
+            let tools = try resolveTools(options.tools, toolChoice: options.toolChoice, imageCount: images.count, acceptsImages: true)
+            let recorder = ToolCallRecorder()
+            let session = LanguageModelSession(
+                model: model,
+                tools: try buildTools(tools, images: images, maxToolCalls: options.maxToolCalls, recorder: recorder),
+                instructions: nonEmpty(options.systemPrompt)
             )
-
-            Task {
-                do {
-                    let recorder = ToolCallRecorder()
-                    let perceptionTools = self.buildPerceptionTools(
-                        from: args.options.tools,
-                        toolChoice: args.options.toolChoice,
-                        images: args.options.images,
-                        maxToolCalls: args.options.maxToolCalls,
-                        recorder: recorder
-                    )
-
-                    let instructions: String? = (args.options.systemPrompt?.isEmpty == false) ? args.options.systemPrompt : nil
-                    let session = LanguageModelSession(
-                        model: model,
-                        tools: perceptionTools,
-                        instructions: instructions
-                    )
-
-                    let sampling: GenerationOptions.SamplingMode? = args.options.seed.map {
-                        .random(top: 50, seed: UInt64($0))
-                    }
-                    let genOpts = GenerationOptions(
-                        sampling: sampling,
-                        temperature: args.options.temperature,
-                        maximumResponseTokens: args.options.maxTokens
-                    )
-
-                    var augmentedPrompt = args.options.prompt
-                    if !perceptionTools.isEmpty, let imageCount = args.options.images?.count, imageCount > 0 {
-                        augmentedPrompt += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
-                        if args.options.toolChoice == "required" {
-                            augmentedPrompt += "\nYou must invoke at least one available tool before answering."
-                        }
-                    }
-
-                    var content: String
-                    if let generationSchema = self.buildGenerationSchema(from: args.options.responseSchema?.rawJSON) {
-                        let response = try await session.respond(
-                            to: augmentedPrompt,
-                            schema: generationSchema,
-                            options: genOpts
-                        )
-                        content = response.content.jsonString
-                    } else {
-                        let promptText = self.preparePromptWithSchema(
-                            prompt: augmentedPrompt,
-                            schemaString: args.options.responseSchema?.rawJSON
-                        )
-                        let response = try await session.respond(to: promptText, options: genOpts)
-                        content = response.content
-                        if args.options.responseSchema != nil {
-                            content = self.sanitizeJSONOutput(content)
-                        }
-                    }
-
-                    invoke.resolve([
-                        "content": content,
-                        "model": "apple-foundation-model",
-                        "finishReason": "stop",
-                        "toolCalls": recorder.snapshot(),
-                    ] as [String: Any])
-                } catch {
-                    invoke.reject(mapLlmError(error))
-                }
-            }
-        } else {
-            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
+            let generationOptions = GenerationOptions(
+                sampling: try samplingMode(topP: options.topP, topK: options.topK, seed: options.seed),
+                temperature: options.temperature,
+                maximumResponseTokens: options.maxTokens
+            )
+            let turn = LlmTurn(
+                session: session,
+                model: model,
+                prompt: augmentedPrompt(options.prompt, imageCount: images.count, tools: tools, toolChoice: options.toolChoice),
+                responseSchema: options.responseSchema?.rawJSON,
+                options: generationOptions,
+                recorder: recorder
+            )
+            runTurn(turn, events: events, invoke: invoke)
+        } catch {
+            failLlm(error, events: events, invoke: invoke)
         }
         #else
-        invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
+        failLlm(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"), events: events, invoke: invoke)
         #endif
     }
 
-    @objc public func llmGenerateStream(_ invoke: Invoke) throws {
-        // Streaming on mobile falls back to non-streaming (Tauri mobile bridge limitation)
-        try llmGenerate(invoke)
+    #if canImport(FoundationModels)
+    @available(iOS 26.0, *)
+    private func runTurn(_ turn: LlmTurn, events: Channel?, invoke: Invoke) {
+        Task {
+            do {
+                invoke.resolve(try await runLlmTurn(turn, events: events))
+            } catch {
+                self.failLlm(error, events: events, invoke: invoke)
+            }
+        }
     }
+    #endif
 
-    @objc public func llmCreateSession(_ invoke: Invoke) throws {
+    @objc public func llmCreateSession(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmSessionOptionsArgs.self) else { return }
+
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            let args = try invoke.parseArgs(LlmSessionOptionsArgs.self)
-            let model = self.makeSystemLanguageModel(
-                modelTarget: args.options?.modelTarget,
-                useCase: args.options?.useCase
+        guard #available(iOS 26.0, *) else {
+            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
+            return
+        }
+
+        do {
+            let options = args.options
+            let model = try makeSystemLanguageModel(modelTarget: options?.modelTarget, useCase: options?.useCase)
+            let tools = try resolveTools(options?.tools, toolChoice: options?.toolChoice, imageCount: 0, acceptsImages: false)
+            let recorder = ToolCallRecorder()
+            let session = LanguageModelSession(
+                model: model,
+                tools: try buildTools(tools, images: [], maxToolCalls: options?.maxToolCalls, recorder: recorder),
+                instructions: nonEmpty(options?.systemPrompt)
             )
             let sessionId = UUID().uuidString
 
-            let instructions: String? = (args.options?.systemPrompt?.isEmpty == false) ? args.options?.systemPrompt : nil
-            let session = LanguageModelSession(model: model, instructions: instructions)
-
-            llmSessions[sessionId] = session
+            llmSessions[sessionId] = LlmSessionEntry(
+                session: session,
+                model: model,
+                options: GenerationOptions(temperature: options?.temperature, maximumResponseTokens: options?.maxTokens),
+                recorder: recorder,
+                requiresTool: options?.toolChoice == "required" && !tools.isEmpty
+            )
             invoke.resolve(sessionId)
-        } else {
-            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
+        } catch {
+            invoke.reject(mapLlmError(error))
         }
         #else
         invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
         #endif
     }
 
-    @objc public func llmSessionSend(_ invoke: Invoke) throws {
+    @objc public func llmSessionSend(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmSessionSendArgs.self) else { return }
+        sendSessionMessage(sessionId: args.sessionId, message: args.message, events: nil, invoke: invoke)
+    }
+
+    @objc public func llmSessionSendStream(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmSessionSendStreamArgs.self) else { return }
+        sendSessionMessage(sessionId: args.sessionId, message: args.message, events: args.onEvent, invoke: invoke)
+    }
+
+    private func sendSessionMessage(sessionId: String, message: String, events: Channel?, invoke: Invoke) {
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            let args = try invoke.parseArgs(LlmSessionSendArgs.self)
+        guard #available(iOS 26.0, *) else {
+            failLlm(llmNotAvailable("Requires iOS 26 or later"), events: events, invoke: invoke)
+            return
+        }
+        guard let entry = llmSessions[sessionId] as? LlmSessionEntry else {
+            failLlm(llmSessionNotFound(sessionId), events: events, invoke: invoke)
+            return
+        }
 
-            guard let session = llmSessions[args.sessionId] as? LanguageModelSession else {
-                invoke.reject(llmSessionNotFound(args.sessionId))
-                return
-            }
+        let turn = LlmTurn(
+            session: entry.session,
+            model: entry.model,
+            prompt: entry.requiresTool ? message + "\n" + requiredToolInstruction : message,
+            responseSchema: nil,
+            options: entry.options,
+            recorder: entry.recorder
+        )
+        runTurn(turn, events: events, invoke: invoke)
+        #else
+        failLlm(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"), events: events, invoke: invoke)
+        #endif
+    }
 
+    @objc public func llmDestroySession(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmDestroySessionArgs.self) else { return }
+
+        guard llmSessions.removeValue(forKey: args.sessionId) != nil else {
+            invoke.reject(llmSessionNotFound(args.sessionId))
+            return
+        }
+        invoke.resolve()
+    }
+
+    @objc public func llmSummarize(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmSummarizeArgs.self) else { return }
+        respondOnce(
+            prompt: "Summarize the following text concisely:\n\n\(args.options.text)",
+            resultKey: "summary",
+            invoke: invoke
+        )
+    }
+
+    @objc public func llmRewrite(_ invoke: Invoke) {
+        guard let args = invoke.decodeArgs(LlmRewriteArgs.self) else { return }
+        let tone = args.options.tone ?? "professional"
+        respondOnce(
+            prompt: "Rewrite the following text in a \(tone) tone. Return only the rewritten text:\n\n\(args.options.text)",
+            resultKey: "rewrittenText",
+            invoke: invoke
+        )
+    }
+
+    private func respondOnce(prompt: String, resultKey: String, invoke: Invoke) {
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *) else {
+            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
+            return
+        }
+
+        do {
+            let model = try makeSystemLanguageModel(modelTarget: nil, useCase: nil)
             Task {
                 do {
-                    let response = try await session.respond(to: args.message)
-
-                    invoke.resolve([
-                        "content": response.content,
-                        "model": "apple-foundation-model",
-                        "finishReason": "stop",
-                    ] as [String: Any])
+                    let response = try await LanguageModelSession(model: model).respond(to: prompt)
+                    invoke.resolve([resultKey: response.content, "model": llmModelID])
                 } catch {
                     invoke.reject(mapLlmError(error))
                 }
             }
-        } else {
-            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
-        }
-        #else
-        invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
-        #endif
-    }
-
-    @objc public func llmSessionSendStream(_ invoke: Invoke) throws {
-        // Streaming on mobile falls back to non-streaming
-        try llmSessionSend(invoke)
-    }
-
-    @objc public func llmDestroySession(_ invoke: Invoke) throws {
-        #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            let args = try invoke.parseArgs(LlmDestroySessionArgs.self)
-
-            guard llmSessions.removeValue(forKey: args.sessionId) != nil else {
-                invoke.reject(llmSessionNotFound(args.sessionId))
-                return
-            }
-
-            invoke.resolve()
-        } else {
-            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
-        }
-        #else
-        invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
-        #endif
-    }
-
-    @objc public func llmSummarize(_ invoke: Invoke) throws {
-        #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            let args = try invoke.parseArgs(LlmSummarizeArgs.self)
-            let model = SystemLanguageModel(guardrails: .default)
-
-            Task {
-                do {
-                    let session = LanguageModelSession(model: model)
-                    let prompt = "Summarize the following text concisely:\n\n\(args.options.text)"
-                    let response = try await session.respond(to: prompt)
-
-                    invoke.resolve([
-                        "summary": response.content,
-                        "model": "apple-foundation-model",
-                    ] as [String: Any])
-                } catch {
-                    invoke.reject(llmGenerationFailed(error.localizedDescription))
-                }
-            }
-        } else {
-            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
-        }
-        #else
-        invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
-        #endif
-    }
-
-    @objc public func llmRewrite(_ invoke: Invoke) throws {
-        #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            let args = try invoke.parseArgs(LlmRewriteArgs.self)
-            let model = SystemLanguageModel(guardrails: .default)
-
-            Task {
-                do {
-                    let session = LanguageModelSession(model: model)
-                    let toneStr = args.options.tone ?? "professional"
-                    let prompt = "Rewrite the following text in a \(toneStr) tone. Return only the rewritten text:\n\n\(args.options.text)"
-                    let response = try await session.respond(to: prompt)
-
-                    invoke.resolve([
-                        "rewrittenText": response.content,
-                        "model": "apple-foundation-model",
-                    ] as [String: Any])
-                } catch {
-                    invoke.reject(llmGenerationFailed(error.localizedDescription))
-                }
-            }
-        } else {
-            invoke.reject(llmNotAvailable("Requires iOS 26 or later"))
+        } catch {
+            invoke.reject(mapLlmError(error))
         }
         #else
         invoke.reject(llmNotAvailable("FoundationModels not available (requires iOS 26 SDK)"))
