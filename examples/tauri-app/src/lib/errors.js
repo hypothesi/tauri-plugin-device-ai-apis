@@ -14,7 +14,7 @@ import {
 const ERROR_KINDS = Object.freeze([
    {
       matches: isPermissionError,
-      title: "Permission denied",
+      title: "Permission needed",
       hint: "Allow access for this app in the system privacy settings, then try again.",
    },
    {
