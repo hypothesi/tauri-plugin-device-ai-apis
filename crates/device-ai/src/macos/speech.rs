@@ -652,10 +652,11 @@ impl LiveRecognition {
             }
          }
 
-         if stop_requested && !self.is_stopping {
-            if let Some(outcome) = self.stop() {
-               return outcome;
-            }
+         if stop_requested
+            && !self.is_stopping
+            && let Some(outcome) = self.stop()
+         {
+            return outcome;
          }
 
          if let Some(outcome) = self.tick() {
@@ -985,7 +986,7 @@ pub fn speech_recognize_stop(session_id: SpeechSessionId) -> Result<RecognitionR
 // bindings, but this crate only reaches it through objc2-speech, which does not enable
 // them, so these calls use `msg_send!`.
 #[link(name = "AVFAudio", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
    static AVSpeechUtteranceDefaultSpeechRate: f32;
    static AVSpeechUtteranceMinimumSpeechRate: f32;
    static AVSpeechUtteranceMaximumSpeechRate: f32;

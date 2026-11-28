@@ -93,12 +93,11 @@ pub fn next_action(state: &LiveState) -> LiveAction {
    }
 
    // 2. End of utterance: silence after some text was seen.
-   if state.have_text {
-      if let Some(silence) = state.silence_since() {
-         if silence >= SILENCE_LIMIT {
-            return LiveAction::EndAudio;
-         }
-      }
+   if state.have_text
+      && let Some(silence) = state.silence_since()
+      && silence >= SILENCE_LIMIT
+   {
+      return LiveAction::EndAudio;
    }
 
    // 3. No speech detected at all within the no-speech budget.

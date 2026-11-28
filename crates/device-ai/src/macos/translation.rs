@@ -28,7 +28,7 @@ mod translation_ffi {
    const STATUS_UNSUPPORTED: i32 = 2;
    const STATUS_TIMED_OUT: i32 = -1;
 
-   extern "C" {
+   unsafe extern "C" {
       fn swift_translation_check_availability(
          source_lang: *const c_char,
          target_lang: *const c_char,

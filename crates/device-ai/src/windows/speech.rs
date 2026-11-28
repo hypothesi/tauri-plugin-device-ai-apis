@@ -91,13 +91,13 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
    let mut alternatives = Vec::new();
    if let Ok(alternates) = result.GetAlternates(5) {
       for i in 0..alternates.Size().unwrap_or(0) {
-         if let Ok(alt) = alternates.GetAt(i) {
-            if let (Ok(alt_text), Ok(alt_conf)) = (alt.Text(), alt.RawConfidence()) {
-               alternatives.push(RecognitionAlternative {
-                  text: alt_text.to_string(),
-                  confidence: Some(alt_conf as f32),
-               });
-            }
+         if let Ok(alt) = alternates.GetAt(i)
+            && let (Ok(alt_text), Ok(alt_conf)) = (alt.Text(), alt.RawConfidence())
+         {
+            alternatives.push(RecognitionAlternative {
+               text: alt_text.to_string(),
+               confidence: Some(alt_conf as f32),
+            });
          }
       }
    }
@@ -117,17 +117,16 @@ pub fn speech_synthesize(text: &str, options: SynthesisOptions) -> crate::Result
    })?;
 
    // Set voice if specified
-   if let Some(voice_id) = &options.voice {
-      if let Ok(all_voices) = SpeechSynthesizer::AllVoices() {
-         for i in 0..all_voices.Size().unwrap_or(0) {
-            if let Ok(voice) = all_voices.GetAt(i) {
-               if let Ok(id) = voice.Id() {
-                  if id == voice_id {
-                     let _ = synthesizer.SetVoice(&voice);
-                     break;
-                  }
-               }
-            }
+   if let Some(voice_id) = &options.voice
+      && let Ok(all_voices) = SpeechSynthesizer::AllVoices()
+   {
+      for i in 0..all_voices.Size().unwrap_or(0) {
+         if let Ok(voice) = all_voices.GetAt(i)
+            && let Ok(id) = voice.Id()
+            && id == voice_id
+         {
+            let _ = synthesizer.SetVoice(&voice);
+            break;
          }
       }
    }

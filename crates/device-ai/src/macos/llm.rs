@@ -70,7 +70,7 @@ mod llm_ffi {
       error: Option<Error>,
    }
 
-   extern "C" {
+   unsafe extern "C" {
       fn swift_llm_check_availability() -> *mut c_char;
       fn swift_llm_get_model_info() -> *mut c_char;
       fn swift_llm_generate(options_json: *const c_char) -> *mut c_char;

@@ -47,15 +47,15 @@ pub fn vision_recognize_text(
             let mut word_boxes = Vec::new();
             if let Ok(words) = line.Words() {
                for j in 0..words.Size().unwrap_or(0) {
-                  if let Ok(word) = words.GetAt(j) {
-                     if let Ok(rect) = word.BoundingRect() {
-                        word_boxes.push(BoundingBox {
-                           x: rect.X / image_width,
-                           y: rect.Y / image_height,
-                           width: rect.Width / image_width,
-                           height: rect.Height / image_height,
-                        });
-                     }
+                  if let Ok(word) = words.GetAt(j)
+                     && let Ok(rect) = word.BoundingRect()
+                  {
+                     word_boxes.push(BoundingBox {
+                        x: rect.X / image_width,
+                        y: rect.Y / image_height,
+                        width: rect.Width / image_width,
+                        height: rect.Height / image_height,
+                     });
                   }
                }
             }
@@ -225,10 +225,10 @@ pub fn text_recognition_status() -> FeatureStatus {
       .map(|langs| {
          let mut result = Vec::new();
          for i in 0..langs.Size().unwrap_or(0) {
-            if let Ok(lang) = langs.GetAt(i) {
-               if let Ok(tag) = lang.LanguageTag() {
-                  result.push(tag.to_string());
-               }
+            if let Ok(lang) = langs.GetAt(i)
+               && let Ok(tag) = lang.LanguageTag()
+            {
+               result.push(tag.to_string());
             }
          }
          result

@@ -3,7 +3,7 @@ name = "tauri-plugin-device-ai-apis"
 version = "0.3.0"
 authors = ["Hypothesi"]
 description = "A Tauri plugin for cross-platform on-device AI: speech, vision, language identification, translation, and language models"
-edition = "2021"
+edition = "2024"
 rust-version = "1.89.0"
 exclude = [
    "/.beads",

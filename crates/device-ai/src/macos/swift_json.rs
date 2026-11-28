@@ -29,8 +29,10 @@ pub unsafe fn take_string(
    if ptr.is_null() {
       return None;
    }
-   let value = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-   free(ptr);
+   let value = unsafe { CStr::from_ptr(ptr) }
+      .to_string_lossy()
+      .into_owned();
+   unsafe { free(ptr) };
    Some(value)
 }
 
