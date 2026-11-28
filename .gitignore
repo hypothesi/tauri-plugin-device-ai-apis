@@ -9,7 +9,6 @@ yarn.lock
 
 /.tauri
 /target
-Cargo.lock
 node_modules/
 
 dist-js
@@ -42,7 +41,6 @@ GEMINI.md
 .dolt/
 *.db
 .beads-credential-key
-.beads
 .beads.gate.lock
 
 .fallow
