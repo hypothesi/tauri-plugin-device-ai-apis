@@ -52,21 +52,23 @@ fn decode_image_source(image: &ImageSource) -> Result<Vec<u8>> {
 // Helper: Extract confidence from SFTranscription segments
 // =============================================================================
 
-/// Extract average confidence from an SFTranscription's segments via objc2 msg_send.
-/// Returns 0.0 if no segments are available.
-unsafe fn extract_transcription_confidence(transcription: *mut AnyObject) -> f32 {
+/// Average confidence of an `SFTranscription`'s segments.
+///
+/// Speech reports 0.0 for every segment of a partial result, which means "no score yet",
+/// so an all-zero transcription has no confidence.
+unsafe fn extract_transcription_confidence(transcription: *mut AnyObject) -> Option<f32> {
     if transcription.is_null() {
-        return 0.0;
+        return None;
     }
 
     let segments: *mut AnyObject = msg_send![transcription, segments];
     if segments.is_null() {
-        return 0.0;
+        return None;
     }
 
     let count: usize = msg_send![segments, count];
     if count == 0 {
-        return 0.0;
+        return None;
     }
 
     let mut total_confidence: f32 = 0.0;
@@ -78,7 +80,7 @@ unsafe fn extract_transcription_confidence(transcription: *mut AnyObject) -> f32
         }
     }
 
-    total_confidence / count as f32
+    (total_confidence > 0.0).then(|| total_confidence / count as f32)
 }
 
 // =============================================================================
@@ -171,11 +173,80 @@ pub fn text_check_translation_availability(
     translation_ffi::check_availability(from, to)
 }
 
-mod translation_ffi {
-    use super::*;
-    use crate::models::{TranslationAvailability, TranslationStatus};
-    use std::ffi::{CStr, CString};
+/// JSON exchange with the Swift bridge, shared by translation and the language model.
+#[cfg(has_swift_bridge)]
+mod swift_json {
+    use crate::error::ErrorDetails;
+    use crate::{Error, Result};
+    use serde::Deserialize;
+    use std::ffi::CStr;
     use std::os::raw::c_char;
+
+    /// `{"error": message, "code": code, "details": {...}}`, sent by the bridge in place of
+    /// a result. `code` is one of the strings from `Error::code()`.
+    #[derive(Deserialize)]
+    struct ErrorEnvelope {
+        error: String,
+        code: String,
+        #[serde(default)]
+        details: Option<ErrorDetails>,
+    }
+
+    /// Copy a string returned by the bridge and release it with the bridge's `free`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be null or a NUL-terminated string allocated by the bridge that has not
+    /// been freed yet.
+    pub unsafe fn take_string(
+        ptr: *mut c_char,
+        free: unsafe extern "C" fn(*mut c_char),
+    ) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        let value = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        free(ptr);
+        Some(value)
+    }
+
+    /// Return the typed error if `json` is an error envelope.
+    pub fn error_from(json: &str) -> Option<Error> {
+        let value: serde_json::Value = serde_json::from_str(json).ok()?;
+        value.get("error")?;
+        let envelope: ErrorEnvelope = serde_json::from_value(value).ok()?;
+        Some(Error::from_code(
+            &envelope.code,
+            envelope.error,
+            envelope.details,
+        ))
+    }
+
+    /// Parse a bridge response, turning an error envelope into its typed error.
+    pub fn parse<T: serde::de::DeserializeOwned>(
+        json: &str,
+        malformed: impl FnOnce(String) -> Error,
+    ) -> Result<T> {
+        if let Some(error) = error_from(json) {
+            return Err(error);
+        }
+        serde_json::from_str(json)
+            .map_err(|e| malformed(format!("Failed to parse Swift bridge response: {e}")))
+    }
+}
+
+#[cfg(has_swift_bridge)]
+mod translation_ffi {
+    use super::swift_json;
+    use crate::models::{Translation, TranslationAvailability, TranslationStatus};
+    use crate::{Error, Result};
+    use std::ffi::CString;
+    use std::os::raw::c_char;
+
+    const STATUS_INSTALLED: i32 = 0;
+    const STATUS_SUPPORTED: i32 = 1;
+    const STATUS_UNSUPPORTED: i32 = 2;
+    const STATUS_TIMED_OUT: i32 = -1;
 
     extern "C" {
         fn swift_translation_check_availability(
@@ -190,21 +261,33 @@ mod translation_ffi {
         fn swift_translation_free_string(ptr: *mut c_char);
     }
 
+    fn c_string(value: &str, what: &str) -> Result<CString> {
+        CString::new(value).map_err(|e| Error::TranslationFailed {
+            message: format!("Invalid {what}: {e}"),
+        })
+    }
+
     pub fn check_availability(from: &str, to: &str) -> Result<TranslationAvailability> {
-        let c_from = CString::new(from).map_err(|e| Error::TranslationFailed {
-            message: format!("Invalid source language: {e}"),
-        })?;
-        let c_to = CString::new(to).map_err(|e| Error::TranslationFailed {
-            message: format!("Invalid target language: {e}"),
-        })?;
+        let c_from = c_string(from, "source language")?;
+        let c_to = c_string(to, "target language")?;
 
         let status_code =
             unsafe { swift_translation_check_availability(c_from.as_ptr(), c_to.as_ptr()) };
 
         let status = match status_code {
-            0 => TranslationStatus::Installed,
-            1 => TranslationStatus::Supported,
-            _ => TranslationStatus::Unsupported,
+            STATUS_INSTALLED => TranslationStatus::Installed,
+            STATUS_SUPPORTED => TranslationStatus::Supported,
+            STATUS_UNSUPPORTED => TranslationStatus::Unsupported,
+            STATUS_TIMED_OUT => {
+                return Err(Error::TranslationFailed {
+                    message: "Translation availability check timed out".to_string(),
+                })
+            }
+            other => {
+                return Err(Error::TranslationFailed {
+                    message: format!("Translation bridge returned unknown status {other}"),
+                })
+            }
         };
 
         Ok(TranslationAvailability {
@@ -215,64 +298,45 @@ mod translation_ffi {
     }
 
     pub fn translate(text: &str, from: &str, to: &str) -> Result<Translation> {
-        let c_text = CString::new(text).map_err(|e| Error::TranslationFailed {
-            message: format!("Invalid text: {e}"),
-        })?;
-        let c_from = CString::new(from).map_err(|e| Error::TranslationFailed {
-            message: format!("Invalid source language: {e}"),
-        })?;
-        let c_to = CString::new(to).map_err(|e| Error::TranslationFailed {
-            message: format!("Invalid target language: {e}"),
-        })?;
+        let c_text = c_string(text, "text")?;
+        let c_from = c_string(from, "source language")?;
+        let c_to = c_string(to, "target language")?;
 
-        let res_ptr =
-            unsafe { swift_translation_translate(c_text.as_ptr(), c_from.as_ptr(), c_to.as_ptr()) };
-
-        if res_ptr.is_null() {
-            return Err(Error::TranslationFailed {
-                message: "Translation bridge returned null pointer".to_string(),
-            });
+        let json = unsafe {
+            swift_json::take_string(
+                swift_translation_translate(c_text.as_ptr(), c_from.as_ptr(), c_to.as_ptr()),
+                swift_translation_free_string,
+            )
         }
+        .ok_or_else(|| Error::TranslationFailed {
+            message: "Translation bridge returned null pointer".to_string(),
+        })?;
 
-        let json_str = unsafe {
-            let s = CStr::from_ptr(res_ptr).to_string_lossy().into_owned();
-            swift_translation_free_string(res_ptr);
-            s
-        };
+        swift_json::parse(&json, |message| Error::TranslationFailed { message })
+    }
+}
 
-        if let Ok(err_obj) = serde_json::from_str::<serde_json::Value>(&json_str) {
-            if let Some(err_code) = err_obj.get("code").and_then(|v| v.as_str()) {
-                if err_code == "MODEL_NOT_INSTALLED" {
-                    return Err(Error::ModelNotInstalled {
-                        model_type: "translation".to_string(),
-                        details: None,
-                        source_language: Some(from.to_string()),
-                        target_language: Some(to.to_string()),
-                    });
-                }
-                if err_code == "LANGUAGE_NOT_SUPPORTED" {
-                    return Err(Error::LanguageNotSupported {
-                        language: format!("{from} -> {to}"),
-                    });
-                }
-            }
-            if let Some(err_msg) = err_obj.get("error").and_then(|v| v.as_str()) {
-                if err_msg.contains("not supported") {
-                    return Err(Error::LanguageNotSupported {
-                        language: format!("{from} -> {to}"),
-                    });
-                }
-                return Err(Error::TranslationFailed {
-                    message: err_msg.to_string(),
-                });
-            }
-        }
+/// Used when the Swift bridge did not compile; see build.rs.
+#[cfg(not(has_swift_bridge))]
+mod translation_ffi {
+    use crate::models::{Translation, TranslationAvailability, TranslationStatus};
+    use crate::{Error, Result};
 
-        serde_json::from_str::<Translation>(&json_str).map_err(|e| Error::TranslationFailed {
-            message: format!("Failed to parse translation result: {e}"),
+    pub fn check_availability(from: &str, to: &str) -> Result<TranslationAvailability> {
+        Ok(TranslationAvailability {
+            status: TranslationStatus::Unsupported,
+            source_language: from.to_string(),
+            target_language: to.to_string(),
+        })
+    }
+
+    pub fn translate(_text: &str, _from: &str, _to: &str) -> Result<Translation> {
+        Err(Error::FeatureNotAvailable {
+            feature: "translation".to_string(),
         })
     }
 }
+
 // =============================================================================
 // Speech Recognition
 // =============================================================================
@@ -989,7 +1053,7 @@ pub fn speech_recognize_stop(
             .unwrap_or_else(|e| e.into_inner());
         lock.clone().unwrap_or(crate::models::RecognitionResult {
             text: String::new(),
-            confidence: 0.0,
+            confidence: None,
             is_final: true,
             alternatives: vec![],
         })
@@ -1875,8 +1939,6 @@ pub fn vision_classify_image(
 // =============================================================================
 // LLM - Language Model (FoundationModels)
 // =============================================================================
-// Actual FoundationModels integration will be added via Swift FFI bridge (T-04/T-05).
-// These stubs allow compilation on macOS while the bridge is being built.
 
 use crate::models::{
     LlmAvailability, LlmGenerateOptions, LlmGenerateResult, LlmModelInfo, LlmRewriteOptions,
@@ -1884,164 +1946,65 @@ use crate::models::{
     LlmSummarizeResult,
 };
 
-pub fn llm_check_availability() -> Result<LlmAvailability> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::check_availability()
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        Ok(LlmAvailability {
-            available: false,
-            reason: Some("FoundationModels not available (requires macOS 26 SDK)".to_string()),
-        })
-    }
-}
-
-pub fn llm_get_model_info() -> Result<LlmModelInfo> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::get_model_info()
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
-
-pub fn llm_generate(options: LlmGenerateOptions) -> Result<LlmGenerateResult> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::generate(options)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = options;
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
-
-pub fn llm_generate_stream<F>(options: LlmGenerateOptions, on_event: F) -> Result<()>
-where
-    F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
-{
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::generate_stream(options, on_event)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = (options, on_event);
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
-
-pub fn llm_create_session(options: LlmSessionOptions) -> Result<LlmSessionId> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::create_session(options)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = options;
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
-
-pub fn llm_session_send(session_id: LlmSessionId, message: String) -> Result<LlmGenerateResult> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::session_send(session_id, message)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = (session_id, message);
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
-
-pub fn llm_session_send_stream<F>(
-    session_id: LlmSessionId,
-    message: String,
-    on_event: F,
-) -> Result<()>
-where
-    F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
-{
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::session_send_stream(session_id, message, on_event)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = (session_id, message, on_event);
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
-
-pub fn llm_destroy_session(session_id: LlmSessionId) -> Result<()> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::destroy_session(session_id)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = session_id;
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
-}
+pub use llm_ffi::{
+    llm_check_availability, llm_create_session, llm_destroy_session, llm_generate,
+    llm_generate_stream, llm_get_model_info, llm_session_send, llm_session_send_stream,
+};
 
 pub fn llm_summarize(options: LlmSummarizeOptions) -> Result<LlmSummarizeResult> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::summarize(options)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = options;
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
+    let prompt = format!(
+        "Summarize the following text concisely:\n\n{}",
+        options.text
+    );
+    let gen_options = LlmGenerateOptions::new(prompt)
+        .system_prompt(
+            "You are a text summarization assistant. Provide concise, accurate summaries.",
+        )
+        .temperature(0.3)
+        .max_tokens(512);
+    let result = llm_generate(gen_options)?;
+    Ok(LlmSummarizeResult {
+        summary: result.content,
+        model: result.model,
+    })
 }
 
 pub fn llm_rewrite(options: LlmRewriteOptions) -> Result<LlmRewriteResult> {
-    #[cfg(has_foundation_models)]
-    {
-        llm_ffi::rewrite(options)
-    }
-    #[cfg(not(has_foundation_models))]
-    {
-        let _ = options;
-        Err(Error::LlmNotAvailable {
-            reason: "FoundationModels not available (requires macOS 26 SDK)".to_string(),
-        })
-    }
+    let tone_instruction = match options.tone {
+        Some(crate::models::LlmRewriteTone::Casual) => "in a casual, friendly tone",
+        Some(crate::models::LlmRewriteTone::Formal) => "in a formal, professional tone",
+        Some(crate::models::LlmRewriteTone::Professional) => "in a polished, professional tone",
+        None => "improving clarity and style",
+    };
+    let prompt = format!(
+        "Rewrite the following text {tone_instruction}:\n\n{}",
+        options.text
+    );
+    let gen_options = LlmGenerateOptions::new(prompt)
+        .system_prompt(
+            "You are a text rewriting assistant. Rewrite the text as instructed, preserving the original meaning.",
+        )
+        .temperature(0.5)
+        .max_tokens(1024);
+    let result = llm_generate(gen_options)?;
+    Ok(LlmRewriteResult {
+        rewritten_text: result.content,
+        model: result.model,
+    })
 }
 
-/// FFI bridge module — compiled only when the FoundationModels SDK is present.
-#[cfg(has_foundation_models)]
+#[cfg(has_swift_bridge)]
 mod llm_ffi {
+    use super::swift_json;
     use super::*;
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_void};
 
     type StreamHandler = dyn FnMut(LlmStreamEvent) -> Result<()>;
-    type StreamCallback = extern "C" fn(*mut c_void, *const c_char);
+    type StreamCallback = extern "C" fn(*mut c_void, *const c_char) -> i32;
+
+    const CONTINUE_STREAM: i32 = 0;
+    const STOP_STREAM: i32 = 1;
 
     struct StreamContext {
         on_event: Box<StreamHandler>,
@@ -2056,7 +2019,7 @@ mod llm_ffi {
             options_json: *const c_char,
             context: *mut c_void,
             callback: StreamCallback,
-        ) -> i32;
+        ) -> *mut c_char;
         fn swift_llm_create_session(options_json: *const c_char) -> *mut c_char;
         fn swift_llm_session_send(session_id: *const c_char, message: *const c_char)
             -> *mut c_char;
@@ -2065,260 +2028,282 @@ mod llm_ffi {
             message: *const c_char,
             context: *mut c_void,
             callback: StreamCallback,
-        ) -> i32;
+        ) -> *mut c_char;
         fn swift_llm_destroy_session(session_id: *const c_char) -> i32;
         fn swift_llm_free_string(ptr: *mut c_char);
     }
 
+    fn generation_failed(message: String) -> Error {
+        Error::LlmGenerationFailed { message }
+    }
+
+    fn take_string(ptr: *mut c_char) -> Option<String> {
+        unsafe { swift_json::take_string(ptr, swift_llm_free_string) }
+    }
+
     /// Parse a JSON string returned from Swift FFI, freeing the C string.
     fn parse_swift_json<T: serde::de::DeserializeOwned>(ptr: *mut c_char) -> Result<T> {
-        if ptr.is_null() {
-            return Err(Error::LlmGenerationFailed {
-                message: "Swift FFI returned null".to_string(),
-            });
-        }
-        let json_str = unsafe {
-            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-            swift_llm_free_string(ptr);
-            s
-        };
+        let json = take_string(ptr)
+            .ok_or_else(|| generation_failed("Swift FFI returned null".to_string()))?;
+        swift_json::parse(&json, generation_failed)
+    }
 
-        // Check for Swift-side error envelope: {"error":"...", "code":"..."}
-        if let Ok(err_obj) = serde_json::from_str::<serde_json::Value>(&json_str) {
-            if let Some(err_msg) = err_obj.get("error").and_then(|v| v.as_str()) {
-                let code = err_obj.get("code").and_then(|v| v.as_str());
-                let lower = err_msg.to_lowercase();
-                if code == Some("LLM_CONTEXT_EXCEEDED")
-                    || (lower.contains("context")
-                        && (lower.contains("exceed")
-                            || lower.contains("limit")
-                            || lower.contains("length")))
-                {
-                    return Err(Error::LlmContextExceeded {
-                        message: err_msg.to_string(),
-                    });
-                }
-                if code == Some("LLM_CONTENT_FILTERED")
-                    || lower.contains("guardrail")
-                    || lower.contains("safety")
-                {
-                    return Err(Error::LlmContentFiltered {
-                        message: err_msg.to_string(),
-                    });
-                }
-                if code == Some("LLM_TOOL_EXECUTION_FAILED") {
-                    let tool_name = err_obj
-                        .get("toolName")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("perception")
-                        .to_string();
-                    return Err(Error::LlmToolExecutionFailed {
-                        tool_name,
-                        message: err_msg.to_string(),
-                    });
-                }
-                if err_msg.starts_with("Session not found") {
-                    return Err(Error::LlmSessionNotFound {
-                        session_id: err_msg
-                            .strip_prefix("Session not found: ")
-                            .unwrap_or(err_msg)
-                            .to_string(),
-                    });
-                }
-                return Err(Error::LlmGenerationFailed {
-                    message: err_msg.to_string(),
-                });
-            }
-        }
-
-        serde_json::from_str(&json_str).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Failed to parse Swift response: {e}"),
+    fn to_json_c_string<T: serde::Serialize>(value: &T) -> Result<CString> {
+        let json = serde_json::to_string(value)
+            .map_err(|e| generation_failed(format!("Failed to serialize options: {e}")))?;
+        CString::new(json).map_err(|e| Error::InvalidArgument {
+            message: format!("Invalid options string: {e}"),
         })
     }
 
-    fn create_stream_context<F>(event_handler: F) -> (Box<StreamContext>, *mut c_void)
-    where
-        F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
-    {
-        let mut context = Box::new(StreamContext {
-            on_event: Box::new(event_handler),
-            error: None,
-        });
-        let ctx = (&mut *context) as *mut StreamContext as *mut c_void;
-
-        (context, ctx)
+    fn to_c_string(value: String, what: &str) -> Result<CString> {
+        CString::new(value).map_err(|e| Error::InvalidArgument {
+            message: format!("Invalid {what}: {e}"),
+        })
     }
 
-    extern "C" fn on_stream_event(ctx: *mut c_void, json: *const c_char) {
+    /// Called by Swift for each event, one call at a time (the bridge serializes them).
+    /// Returns `STOP_STREAM` once the handler failed or the bridge sent an event this crate
+    /// cannot parse; Swift then ends the generation and does not call again.
+    extern "C" fn on_stream_event(ctx: *mut c_void, json: *const c_char) -> i32 {
         if json.is_null() || ctx.is_null() {
-            return;
+            return STOP_STREAM;
         }
 
         let context = unsafe { &mut *(ctx as *mut StreamContext) };
-        let json_str = unsafe { CStr::from_ptr(json).to_string_lossy() };
+        if context.error.is_some() {
+            return STOP_STREAM;
+        }
 
-        if let Ok(event) = serde_json::from_str::<LlmStreamEvent>(&json_str) {
-            if let Err(error) = (context.on_event)(event) {
+        let json_str = unsafe { CStr::from_ptr(json).to_string_lossy() };
+        let result = serde_json::from_str::<LlmStreamEvent>(&json_str)
+            .map_err(|e| {
+                generation_failed(format!(
+                    "Swift bridge sent an invalid stream event ({e}): {json_str}"
+                ))
+            })
+            .and_then(|event| (context.on_event)(event));
+
+        match result {
+            Ok(()) => CONTINUE_STREAM,
+            Err(error) => {
                 context.error = Some(error);
+                STOP_STREAM
             }
         }
     }
 
-    fn finish_stream(context: &mut StreamContext, result: i32, message: &str) -> Result<()> {
-        if let Some(error) = context.error.take() {
-            return Err(error);
-        }
-
-        if result == 0 {
-            return Ok(());
-        }
-
-        Err(Error::LlmGenerationFailed {
-            message: message.to_string(),
-        })
-    }
-
-    pub fn check_availability() -> Result<LlmAvailability> {
-        let ptr = unsafe { swift_llm_check_availability() };
-        parse_swift_json(ptr)
-    }
-
-    pub fn get_model_info() -> Result<LlmModelInfo> {
-        let ptr = unsafe { swift_llm_get_model_info() };
-        parse_swift_json(ptr)
-    }
-
-    pub fn generate(options: LlmGenerateOptions) -> Result<LlmGenerateResult> {
-        let json = serde_json::to_string(&options).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Failed to serialize options: {e}"),
-        })?;
-        let c_json = CString::new(json).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid options string: {e}"),
-        })?;
-        let ptr = unsafe { swift_llm_generate(c_json.as_ptr()) };
-        parse_swift_json(ptr)
-    }
-
-    pub fn generate_stream<F>(options: LlmGenerateOptions, event_handler: F) -> Result<()>
+    fn new_stream_context<F>(on_event: F) -> Box<StreamContext>
     where
         F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
     {
-        let json = serde_json::to_string(&options).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Failed to serialize options: {e}"),
-        })?;
-        let c_json = CString::new(json).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid options string: {e}"),
-        })?;
-
-        let (mut context, ctx) = create_stream_context(event_handler);
-        let result = unsafe { swift_llm_generate_stream(c_json.as_ptr(), ctx, on_stream_event) };
-
-        finish_stream(&mut context, result, "Stream generation failed")
+        Box::new(StreamContext {
+            on_event: Box::new(on_event),
+            error: None,
+        })
     }
 
-    pub fn create_session(options: LlmSessionOptions) -> Result<LlmSessionId> {
-        let json = serde_json::to_string(&options).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Failed to serialize options: {e}"),
-        })?;
-        let c_json = CString::new(json).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid options string: {e}"),
-        })?;
-        let ptr = unsafe { swift_llm_create_session(c_json.as_ptr()) };
-        parse_swift_json(ptr)
-    }
-
-    pub fn session_send(session_id: LlmSessionId, message: String) -> Result<LlmGenerateResult> {
-        let c_session = CString::new(session_id).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid session ID: {e}"),
-        })?;
-        let c_message = CString::new(message).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid message: {e}"),
-        })?;
-        let ptr = unsafe { swift_llm_session_send(c_session.as_ptr(), c_message.as_ptr()) };
-        parse_swift_json(ptr)
-    }
-
-    pub fn session_send_stream<F>(
-        session_id: LlmSessionId,
-        message: String,
-        event_handler: F,
+    fn run_stream<F>(
+        on_event: F,
+        start: impl FnOnce(*mut c_void, StreamCallback) -> *mut c_char,
     ) -> Result<()>
     where
         F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
     {
-        let c_session = CString::new(session_id).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid session ID: {e}"),
-        })?;
-        let c_message = CString::new(message).map_err(|e| Error::LlmGenerationFailed {
-            message: format!("Invalid message: {e}"),
-        })?;
-
-        let (mut context, ctx) = create_stream_context(event_handler);
-        let result = unsafe {
-            swift_llm_session_send_stream(
-                c_session.as_ptr(),
-                c_message.as_ptr(),
-                ctx,
-                on_stream_event,
-            )
-        };
-
-        finish_stream(&mut context, result, "Stream session send failed")
+        let mut context = new_stream_context(on_event);
+        let ctx = (&mut *context) as *mut StreamContext as *mut c_void;
+        let failure = take_string(start(ctx, on_stream_event));
+        finish_stream(&mut context, failure)
     }
 
-    pub fn destroy_session(session_id: LlmSessionId) -> Result<()> {
-        let c_session =
-            CString::new(session_id.clone()).map_err(|e| Error::LlmGenerationFailed {
-                message: format!("Invalid session ID: {e}"),
-            })?;
-        let result = unsafe { swift_llm_destroy_session(c_session.as_ptr()) };
-        if result == 0 {
+    /// Turn the outcome of a streaming bridge call into the stream's result.
+    ///
+    /// A bridge failure is sent to the handler as an `Error` event and returned typed. A
+    /// handler failure is returned as is, without another call to the handler.
+    fn finish_stream(context: &mut StreamContext, failure: Option<String>) -> Result<()> {
+        if let Some(error) = context.error.take() {
+            return Err(error);
+        }
+        let Some(json) = failure else {
+            return Ok(());
+        };
+        let error = swift_json::error_from(&json).unwrap_or_else(|| {
+            generation_failed(format!("Swift bridge sent an invalid error: {json}"))
+        });
+        // The bridge failure is the cause; a handler that also fails to receive it must not
+        // replace it.
+        let _ = (context.on_event)(LlmStreamEvent::Error {
+            message: error.to_string(),
+        });
+        Err(error)
+    }
+
+    pub fn llm_check_availability() -> Result<LlmAvailability> {
+        parse_swift_json(unsafe { swift_llm_check_availability() })
+    }
+
+    pub fn llm_get_model_info() -> Result<LlmModelInfo> {
+        parse_swift_json(unsafe { swift_llm_get_model_info() })
+    }
+
+    pub fn llm_generate(options: LlmGenerateOptions) -> Result<LlmGenerateResult> {
+        let c_json = to_json_c_string(&options)?;
+        parse_swift_json(unsafe { swift_llm_generate(c_json.as_ptr()) })
+    }
+
+    pub fn llm_generate_stream<F>(options: LlmGenerateOptions, on_event: F) -> Result<()>
+    where
+        F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
+    {
+        let c_json = to_json_c_string(&options)?;
+        run_stream(on_event, |ctx, callback| unsafe {
+            swift_llm_generate_stream(c_json.as_ptr(), ctx, callback)
+        })
+    }
+
+    pub fn llm_create_session(options: LlmSessionOptions) -> Result<LlmSessionId> {
+        let c_json = to_json_c_string(&options)?;
+        parse_swift_json(unsafe { swift_llm_create_session(c_json.as_ptr()) })
+    }
+
+    pub fn llm_session_send(
+        session_id: LlmSessionId,
+        message: String,
+    ) -> Result<LlmGenerateResult> {
+        let c_session = to_c_string(session_id, "session ID")?;
+        let c_message = to_c_string(message, "message")?;
+        parse_swift_json(unsafe { swift_llm_session_send(c_session.as_ptr(), c_message.as_ptr()) })
+    }
+
+    pub fn llm_session_send_stream<F>(
+        session_id: LlmSessionId,
+        message: String,
+        on_event: F,
+    ) -> Result<()>
+    where
+        F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
+    {
+        let c_session = to_c_string(session_id, "session ID")?;
+        let c_message = to_c_string(message, "message")?;
+        run_stream(on_event, |ctx, callback| unsafe {
+            swift_llm_session_send_stream(c_session.as_ptr(), c_message.as_ptr(), ctx, callback)
+        })
+    }
+
+    pub fn llm_destroy_session(session_id: LlmSessionId) -> Result<()> {
+        let c_session = to_c_string(session_id.clone(), "session ID")?;
+        if unsafe { swift_llm_destroy_session(c_session.as_ptr()) } == 0 {
             Ok(())
         } else {
             Err(Error::LlmSessionNotFound { session_id })
         }
     }
 
-    pub fn summarize(options: LlmSummarizeOptions) -> Result<LlmSummarizeResult> {
-        // On macOS, summarize is implemented via a prompted generation
-        let prompt = format!(
-            "Summarize the following text concisely:\n\n{}",
-            options.text
-        );
-        let gen_options = LlmGenerateOptions::new(prompt)
-            .system_prompt(
-                "You are a text summarization assistant. Provide concise, accurate summaries.",
-            )
-            .temperature(0.3)
-            .max_tokens(512);
-        let result = generate(gen_options)?;
-        Ok(LlmSummarizeResult {
-            summary: result.content,
-            model: result.model,
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        fn recording_context() -> (Box<StreamContext>, Rc<RefCell<Vec<LlmStreamEvent>>>) {
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let sink = Rc::clone(&events);
+            let context = new_stream_context(move |event| {
+                sink.borrow_mut().push(event);
+                Ok(())
+            });
+            (context, events)
+        }
+
+        #[test]
+        fn invalid_stream_event_fails_the_stream() {
+            let (mut context, events) = recording_context();
+            let ctx = (&mut *context) as *mut StreamContext as *mut c_void;
+
+            let status = on_stream_event(ctx, c"{\"type\":\"toolCall\",\"tool_call\":{}}".as_ptr());
+            let result = finish_stream(&mut context, None);
+
+            assert_eq!(status, STOP_STREAM);
+            assert!(events.borrow().is_empty());
+            assert!(
+                matches!(result, Err(Error::LlmGenerationFailed { message }) if message.contains("invalid stream event"))
+            );
+        }
+
+        #[test]
+        fn bridge_failure_keeps_its_error_type() {
+            let (mut context, events) = recording_context();
+            let failure = r#"{"error":"Context window exceeded","code":"LLM_CONTEXT_EXCEEDED"}"#;
+
+            let result = finish_stream(&mut context, Some(failure.to_string()));
+
+            assert!(matches!(result, Err(Error::LlmContextExceeded { .. })));
+            assert!(
+                matches!(&events.borrow()[..], [LlmStreamEvent::Error { message }] if message.contains("Context window exceeded"))
+            );
+        }
+    }
+}
+
+/// Used when the Swift bridge did not compile; see build.rs.
+#[cfg(not(has_swift_bridge))]
+mod llm_ffi {
+    use super::*;
+
+    const UNAVAILABLE_REASON: &str =
+        "FoundationModels bridge not built (requires the macOS 26 SDK)";
+
+    fn unavailable() -> Error {
+        Error::LlmNotAvailable {
+            reason: UNAVAILABLE_REASON.to_string(),
+        }
+    }
+
+    pub fn llm_check_availability() -> Result<LlmAvailability> {
+        Ok(LlmAvailability {
+            available: false,
+            reason: Some(UNAVAILABLE_REASON.to_string()),
         })
     }
 
-    pub fn rewrite(options: LlmRewriteOptions) -> Result<LlmRewriteResult> {
-        let tone_instruction = match options.tone {
-            Some(crate::models::LlmRewriteTone::Casual) => "in a casual, friendly tone",
-            Some(crate::models::LlmRewriteTone::Formal) => "in a formal, professional tone",
-            Some(crate::models::LlmRewriteTone::Professional) => "in a polished, professional tone",
-            None => "improving clarity and style",
-        };
-        let prompt = format!(
-            "Rewrite the following text {tone_instruction}:\n\n{}",
-            options.text
-        );
-        let gen_options = LlmGenerateOptions::new(prompt)
-            .system_prompt(
-                "You are a text rewriting assistant. Rewrite the text as instructed, preserving the original meaning.",
-            )
-            .temperature(0.5)
-            .max_tokens(1024);
-        let result = generate(gen_options)?;
-        Ok(LlmRewriteResult {
-            rewritten_text: result.content,
-            model: result.model,
-        })
+    pub fn llm_get_model_info() -> Result<LlmModelInfo> {
+        Err(unavailable())
+    }
+
+    pub fn llm_generate(_options: LlmGenerateOptions) -> Result<LlmGenerateResult> {
+        Err(unavailable())
+    }
+
+    pub fn llm_generate_stream<F>(_options: LlmGenerateOptions, _on_event: F) -> Result<()>
+    where
+        F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
+    {
+        Err(unavailable())
+    }
+
+    pub fn llm_create_session(_options: LlmSessionOptions) -> Result<LlmSessionId> {
+        Err(unavailable())
+    }
+
+    pub fn llm_session_send(
+        _session_id: LlmSessionId,
+        _message: String,
+    ) -> Result<LlmGenerateResult> {
+        Err(unavailable())
+    }
+
+    pub fn llm_session_send_stream<F>(
+        _session_id: LlmSessionId,
+        _message: String,
+        _on_event: F,
+    ) -> Result<()>
+    where
+        F: FnMut(LlmStreamEvent) -> Result<()> + 'static,
+    {
+        Err(unavailable())
+    }
+
+    pub fn llm_destroy_session(_session_id: LlmSessionId) -> Result<()> {
+        Err(unavailable())
     }
 }

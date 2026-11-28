@@ -1,4 +1,4 @@
-use serde::{ser::Serializer, Serialize};
+use serde::{ser::Serializer, Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -51,7 +51,6 @@ pub enum Error {
     #[error("Model not installed: {model_type}")]
     ModelNotInstalled {
         model_type: String,
-        details: Option<String>,
         source_language: Option<String>,
         target_language: Option<String>,
     },
@@ -116,6 +115,71 @@ impl Error {
         }
     }
 
+    /// Build the typed error for an error code, the inverse of [`Error::code`].
+    ///
+    /// Variant fields come from `details` when present and fall back to `message`. An
+    /// unrecognised code becomes [`Error::Platform`], so a native layer that reports a code
+    /// this crate does not know still produces an error with its message intact.
+    pub fn from_code(
+        code: &str,
+        message: impl Into<String>,
+        details: Option<ErrorDetails>,
+    ) -> Error {
+        let message = message.into();
+        let details = details.unwrap_or_default();
+        let or_message = |value: Option<String>| value.unwrap_or_else(|| message.clone());
+
+        match code {
+            "FEATURE_NOT_AVAILABLE" => Error::FeatureNotAvailable {
+                feature: or_message(details.feature),
+            },
+            "PERMISSION_REQUIRED" => Error::PermissionRequired {
+                permission: or_message(details.permission),
+            },
+            "PERMISSION_DENIED" => Error::PermissionDenied {
+                permission: or_message(details.permission),
+            },
+            "SPEECH_RECOGNITION_FAILED" => Error::SpeechRecognitionFailed { message },
+            "SPEECH_SYNTHESIS_FAILED" => Error::SpeechSynthesisFailed { message },
+            "LANGUAGE_NOT_SUPPORTED" => Error::LanguageNotSupported {
+                language: or_message(details.language),
+            },
+            "NO_SPEECH_DETECTED" => Error::NoSpeechDetected,
+            "INVALID_SESSION_ID" => Error::InvalidSessionId {
+                session_id: or_message(details.session_id),
+            },
+            "IMAGE_PROCESSING_FAILED" => Error::ImageProcessingFailed { message },
+            "INVALID_IMAGE_FORMAT" => Error::InvalidImageFormat {
+                expected: details.expected.unwrap_or_default(),
+                actual: or_message(details.actual),
+            },
+            "INVALID_IMAGE_DATA" => Error::InvalidImageData,
+            "TEXT_PROCESSING_FAILED" => Error::TextProcessingFailed { message },
+            "TRANSLATION_FAILED" => Error::TranslationFailed { message },
+            "MODEL_NOT_INSTALLED" => Error::ModelNotInstalled {
+                model_type: or_message(details.model_type),
+                source_language: details.source_language,
+                target_language: details.target_language,
+            },
+            "LLM_NOT_AVAILABLE" => Error::LlmNotAvailable {
+                reason: or_message(details.reason),
+            },
+            "LLM_GENERATION_FAILED" => Error::LlmGenerationFailed { message },
+            "LLM_SESSION_NOT_FOUND" => Error::LlmSessionNotFound {
+                session_id: or_message(details.session_id),
+            },
+            "LLM_CONTENT_FILTERED" => Error::LlmContentFiltered { message },
+            "LLM_CONTEXT_EXCEEDED" => Error::LlmContextExceeded { message },
+            "LLM_TOOL_EXECUTION_FAILED" => Error::LlmToolExecutionFailed {
+                tool_name: details.tool_name.unwrap_or_default(),
+                message,
+            },
+            "INVALID_ARGUMENTS" => Error::InvalidArgument { message },
+            "IO_ERROR" => Error::Io(std::io::Error::other(message)),
+            _ => Error::Platform(message),
+        }
+    }
+
     /// Get programmatic structured details for this error if available.
     pub fn details(&self) -> Option<ErrorDetails> {
         match self {
@@ -174,7 +238,7 @@ impl Error {
 }
 
 /// Structured metadata providing programmatic context for an error.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -243,7 +307,6 @@ mod tests {
     fn test_model_not_installed_serialization() {
         let error = Error::ModelNotInstalled {
             model_type: "translation".to_string(),
-            details: None,
             source_language: Some("en".to_string()),
             target_language: Some("es".to_string()),
         };
@@ -267,7 +330,6 @@ mod tests {
         assert_eq!(
             Error::ModelNotInstalled {
                 model_type: "translation".to_string(),
-                details: None,
                 source_language: None,
                 target_language: None,
             }
@@ -328,7 +390,6 @@ mod tests {
             .code(),
             Error::ModelNotInstalled {
                 model_type: "test".to_string(),
-                details: None,
                 source_language: None,
                 target_language: None,
             }
@@ -457,7 +518,6 @@ mod tests {
         assert_eq!(
             Error::ModelNotInstalled {
                 model_type: "translation".to_string(),
-                details: None,
                 source_language: None,
                 target_language: None,
             }
@@ -511,6 +571,64 @@ mod tests {
             Error::Platform("test".to_string()).to_string(),
             "Platform error: test"
         );
+    }
+
+    #[test]
+    fn test_from_code_round_trips_every_code() {
+        const CODES: [&str; 23] = [
+            "FEATURE_NOT_AVAILABLE",
+            "PERMISSION_REQUIRED",
+            "PERMISSION_DENIED",
+            "SPEECH_RECOGNITION_FAILED",
+            "SPEECH_SYNTHESIS_FAILED",
+            "LANGUAGE_NOT_SUPPORTED",
+            "NO_SPEECH_DETECTED",
+            "INVALID_SESSION_ID",
+            "IMAGE_PROCESSING_FAILED",
+            "INVALID_IMAGE_FORMAT",
+            "INVALID_IMAGE_DATA",
+            "TEXT_PROCESSING_FAILED",
+            "TRANSLATION_FAILED",
+            "MODEL_NOT_INSTALLED",
+            "LLM_NOT_AVAILABLE",
+            "LLM_GENERATION_FAILED",
+            "LLM_SESSION_NOT_FOUND",
+            "LLM_CONTENT_FILTERED",
+            "LLM_CONTEXT_EXCEEDED",
+            "LLM_TOOL_EXECUTION_FAILED",
+            "INVALID_ARGUMENTS",
+            "PLATFORM_ERROR",
+            "IO_ERROR",
+        ];
+
+        for code in CODES {
+            let error = Error::from_code(code, "native message", None);
+
+            assert_eq!(error.code(), code);
+        }
+
+        let unknown = Error::from_code("SOMETHING_NEW", "native message", None);
+
+        assert_eq!(unknown.code(), "PLATFORM_ERROR");
+        assert_eq!(unknown.to_string(), "Platform error: native message");
+    }
+
+    #[test]
+    fn test_from_code_restores_details() {
+        let details = ErrorDetails {
+            model_type: Some("translation".to_string()),
+            source_language: Some("en".to_string()),
+            target_language: Some("es".to_string()),
+            ..Default::default()
+        };
+
+        let error = Error::from_code(
+            "MODEL_NOT_INSTALLED",
+            "Download the pack",
+            Some(details.clone()),
+        );
+
+        assert_eq!(error.details(), Some(details));
     }
 
     #[test]

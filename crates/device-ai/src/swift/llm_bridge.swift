@@ -1,30 +1,18 @@
-// Swift FFI bridge for FoundationModels (macOS 26+ / iOS 26+).
+// Swift FFI bridge for FoundationModels (macOS 26+).
 //
 // Provides C-compatible functions via @_cdecl that are called from Rust.
 // All complex data is exchanged as JSON strings to avoid fragile C struct matching.
 // Returned strings are allocated via strdup() and must be freed by calling
 // swift_llm_free_string().
+//
+// FoundationModels takes text prompts only. Images in the generate options are never
+// shown to the model; they are the input of the `ocr` and `barcode` tools.
 
-#if canImport(FoundationModels)
 import Foundation
 import FoundationModels
 import NaturalLanguage
 import Vision
 import AppKit
-
-// MARK: - Multimodal Extension for FoundationModels
-
-extension Transcript {
-    public struct ImageSegment: Sendable {
-        public let data: Data
-        public let mimeType: String
-
-        public init(data: Data, mimeType: String = "image/jpeg") {
-            self.data = data
-            self.mimeType = mimeType
-        }
-    }
-}
 
 private struct DynamicCodingKeys: CodingKey {
     var stringValue: String
@@ -128,69 +116,38 @@ private func getImageData(from dto: ImageSourceDTO) -> Data? {
     return nil
 }
 
-private func executeOCR(on data: Data) -> String {
+/// An error a tool reports to the model's caller. FoundationModels wraps it in
+/// `LanguageModelSession.ToolCallError`, which `bridgeError(from:)` maps to
+/// `LLM_TOOL_EXECUTION_FAILED`.
+private struct ToolFailure: LocalizedError {
+    let message: String
+
+    var errorDescription: String? { message }
+}
+
+private func cgImage(from data: Data) throws -> CGImage {
     guard let image = NSImage(data: data),
           let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        return ""
+        throw ToolFailure(message: "The attached image could not be decoded")
     }
-    let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+    return cgImage
+}
+
+private func executeOCR(on data: Data) throws -> String {
+    let requestHandler = VNImageRequestHandler(cgImage: try cgImage(from: data), options: [:])
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    do {
-        try requestHandler.perform([request])
-        let observations = request.results as? [VNRecognizedTextObservation] ?? []
-        let lines = observations.compactMap { $0.topCandidates(1).first?.string }
-        return lines.joined(separator: "\n")
-    } catch {
-        return ""
-    }
+    try requestHandler.perform([request])
+    let observations = request.results ?? []
+    return observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
 }
 
-private func executeBarcode(on data: Data) -> String {
-    guard let image = NSImage(data: data),
-          let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        return ""
-    }
-    let requestHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+private func executeBarcode(on data: Data) throws -> String {
+    let requestHandler = VNImageRequestHandler(cgImage: try cgImage(from: data), options: [:])
     let request = VNDetectBarcodesRequest()
-    do {
-        try requestHandler.perform([request])
-        let observations = request.results as? [VNBarcodeObservation] ?? []
-        let payloads = observations.compactMap { $0.payloadStringValue }
-        return payloads.joined(separator: ", ")
-    } catch {
-        return ""
-    }
-}
-
-private func makeImageSegment(from dto: ImageSourceDTO) -> Transcript.ImageSegment? {
-    if let base64 = dto.base64 {
-        let cleaned: String
-        let mimeType: String
-        if base64.starts(with: "data:") {
-            if let commaIndex = base64.firstIndex(of: ",") {
-                let header = String(base64[..<commaIndex])
-                mimeType = header.replacingOccurrences(of: "data:", with: "").replacingOccurrences(of: ";base64", with: "")
-                cleaned = String(base64[base64.index(after: commaIndex)...])
-            } else {
-                cleaned = base64
-                mimeType = "image/jpeg"
-            }
-        } else {
-            cleaned = base64
-            mimeType = "image/jpeg"
-        }
-        guard let data = Data(base64Encoded: cleaned) else { return nil }
-        return Transcript.ImageSegment(data: data, mimeType: mimeType)
-    } else if let bytes = dto.bytes {
-        return Transcript.ImageSegment(data: Data(bytes), mimeType: "image/jpeg")
-    } else if let filePath = dto.filePath {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)) else { return nil }
-        let ext = URL(fileURLWithPath: filePath).pathExtension.lowercased()
-        let mime = ext == "png" ? "image/png" : (ext == "webp" ? "image/webp" : "image/jpeg")
-        return Transcript.ImageSegment(data: data, mimeType: mime)
-    }
-    return nil
+    try requestHandler.perform([request])
+    let observations = request.results ?? []
+    return observations.compactMap { $0.payloadStringValue }.joined(separator: ", ")
 }
 
 private func sanitizeJSONOutput(_ raw: String) -> String {
@@ -292,109 +249,228 @@ private func buildGenerationSchema(from schemaString: String?) -> GenerationSche
     return try? GenerationSchema(root: root, dependencies: [])
 }
 
+// MARK: - Errors
+
+/// An error with a code from the Rust `Error::code()` list. Rust rebuilds the typed error
+/// with `Error::from_code`.
+private struct BridgeError: Error {
+    let code: String
+    let message: String
+    var details: [String: String]? = nil
+
+    static func invalidArguments(_ message: String) -> BridgeError {
+        BridgeError(code: "INVALID_ARGUMENTS", message: message)
+    }
+
+    static func sessionNotFound(_ sessionID: String) -> BridgeError {
+        BridgeError(
+            code: "LLM_SESSION_NOT_FOUND",
+            message: "Session not found: \(sessionID)",
+            details: ["sessionId": sessionID]
+        )
+    }
+}
+
+private struct ErrorEnvelopeDTO: Encodable {
+    let error: String
+    let code: String
+    let details: [String: String]?
+}
+
+private func bridgeError(from error: Error) -> BridgeError {
+    if let error = error as? BridgeError {
+        return error
+    }
+    if let error = error as? LanguageModelSession.ToolCallError {
+        return BridgeError(
+            code: "LLM_TOOL_EXECUTION_FAILED",
+            message: error.underlyingError.localizedDescription,
+            details: ["toolName": error.tool.name]
+        )
+    }
+    guard let error = error as? LanguageModelSession.GenerationError else {
+        return BridgeError(code: "LLM_GENERATION_FAILED", message: error.localizedDescription)
+    }
+    let code: String
+    switch error {
+    case .exceededContextWindowSize:
+        code = "LLM_CONTEXT_EXCEEDED"
+    case .guardrailViolation, .refusal:
+        code = "LLM_CONTENT_FILTERED"
+    case .assetsUnavailable:
+        code = "LLM_NOT_AVAILABLE"
+    case .unsupportedGuide:
+        code = "INVALID_ARGUMENTS"
+    case .unsupportedLanguageOrLocale, .decodingFailure, .rateLimited, .concurrentRequests:
+        code = "LLM_GENERATION_FAILED"
+    @unknown default:
+        code = "LLM_GENERATION_FAILED"
+    }
+    return BridgeError(code: code, message: error.localizedDescription)
+}
+
+// MARK: - JSON
+
+private let encodingFailureJSON = "{\"error\":\"JSON encoding failed\",\"code\":\"PLATFORM_ERROR\"}"
+
+/// Return a JSON-encoded C string. Caller must free via swift_llm_free_string.
+private func jsonCString<T: Encodable>(_ value: T) -> UnsafeMutablePointer<CChar> {
+    guard let data = try? JSONEncoder().encode(value),
+          let str = String(data: data, encoding: .utf8) else {
+        return strdup(encodingFailureJSON)
+    }
+    return strdup(str)
+}
+
+private func errorCString(_ error: Error) -> UnsafeMutablePointer<CChar> {
+    let bridged = bridgeError(from: error)
+    return jsonCString(ErrorEnvelopeDTO(error: bridged.message, code: bridged.code, details: bridged.details))
+}
+
+private func decodeOptions<T: Decodable>(_ ptr: UnsafePointer<CChar>) throws -> T {
+    do {
+        return try JSONDecoder().decode(T.self, from: Data(String(cString: ptr).utf8))
+    } catch {
+        throw BridgeError.invalidArguments("Failed to parse options: \(error)")
+    }
+}
+
 // MARK: - Session Storage
 
+private struct StoredSession: @unchecked Sendable {
+    let session: LanguageModelSession
+    let options: GenerationOptions
+    let recorder: ToolCallRecorder
+}
+
 /// Thread-safe storage for multi-turn sessions.
+///
+/// A session answers one message at a time. `acquire` enforces that before the session's
+/// tool recorder is reset, so a second request cannot take over the tool events of a
+/// response that is still running.
 private final class SessionStore: @unchecked Sendable {
     static let shared = SessionStore()
-    private var sessions: [String: LanguageModelSession] = [:]
+    private var sessions: [String: StoredSession] = [:]
+    private var busy: Set<String> = []
     private let lock = NSLock()
 
-    func store(_ session: LanguageModelSession, id: String) {
+    func store(_ session: StoredSession, id: String) {
         lock.lock()
         defer { lock.unlock() }
         sessions[id] = session
     }
 
-    func get(_ id: String) -> LanguageModelSession? {
+    func acquire(_ id: String) throws -> StoredSession {
         lock.lock()
         defer { lock.unlock() }
-        return sessions[id]
+        guard let session = sessions[id] else {
+            throw BridgeError.sessionNotFound(id)
+        }
+        guard !busy.contains(id) else {
+            throw BridgeError(
+                code: "LLM_GENERATION_FAILED",
+                message: "Session \(id) is still responding to an earlier message"
+            )
+        }
+        busy.insert(id)
+        return session
+    }
+
+    func release(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        busy.remove(id)
     }
 
     func remove(_ id: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        busy.remove(id)
         return sessions.removeValue(forKey: id) != nil
     }
 }
 
-// MARK: - Helpers
+// MARK: - Streaming
 
-/// Return a JSON-encoded C string. Caller must free via swift_llm_free_string.
-private func jsonCString<T: Encodable>(_ value: T) -> UnsafeMutablePointer<CChar>? {
-    let encoder = JSONEncoder()
-    guard let data = try? encoder.encode(value),
-          let str = String(data: data, encoding: .utf8) else {
-        return strdup("{\"error\":\"JSON encoding failed\"}")
+public typealias StreamCallback = @convention(c) (
+    UnsafeMutableRawPointer,   // context (Rust-owned, passed back opaquely)
+    UnsafePointer<CChar>       // JSON event string
+) -> Int32                     // 0 to continue, anything else to stop
+
+/// Delivers stream events to Rust one at a time.
+///
+/// FoundationModels may run tool calls concurrently with each other and with the text
+/// stream, while Rust holds a single `&mut` handler, so every callback runs under one lock.
+/// After the handler asks to stop, or after `close()`, no callback runs again: the Rust
+/// context is freed once the FFI function returns.
+private final class StreamEmitter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let context: UnsafeMutableRawPointer
+    private let callback: StreamCallback
+    private var isOpen = true
+    private(set) var isStoppedByHandler = false
+
+    init(context: UnsafeMutableRawPointer, callback: @escaping StreamCallback) {
+        self.context = context
+        self.callback = callback
     }
-    return strdup(str)
+
+    /// Throws `CancellationError` when the stream must end, which unwinds the generation.
+    func emit<T: Encodable>(_ event: T) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOpen else {
+            throw CancellationError()
+        }
+        let json = (try? JSONEncoder().encode(event)).flatMap { String(data: $0, encoding: .utf8) }
+            ?? encodingFailureJSON
+        if json.withCString({ callback(context, $0) }) != 0 {
+            isOpen = false
+            isStoppedByHandler = true
+            throw CancellationError()
+        }
+    }
+
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        isOpen = false
+    }
 }
 
-/// Return a JSON error C string with optional programmatic code.
-private func errorCString(_ message: String, code: String? = nil) -> UnsafeMutablePointer<CChar> {
-    let escaped = message.replacingOccurrences(of: "\"", with: "\\\"")
-    if let code = code {
-        return strdup("{\"error\":\"\(escaped)\",\"code\":\"\(code)\"}")
-    }
-    return strdup("{\"error\":\"\(escaped)\"}")
-}
+// MARK: - Tools
 
-private func mapError(_ error: Error) -> (message: String, code: String?) {
-    let desc = error.localizedDescription
-    let lower = desc.lowercased()
-    if lower.contains("context") && (lower.contains("exceed") || lower.contains("limit") || lower.contains("length")) {
-        return (desc, "LLM_CONTEXT_EXCEEDED")
-    }
-    if lower.contains("guardrail") || lower.contains("safety") || lower.contains("filter") {
-        return (desc, "LLM_CONTENT_FILTERED")
-    }
-    return (desc, nil)
-}
-
-/// Decode JSON from a C string pointer.
-private func decodeJSON<T: Decodable>(_ ptr: UnsafePointer<CChar>) -> T? {
-    let str = String(cString: ptr)
-    guard let data = str.data(using: .utf8) else { return nil }
-    return try? JSONDecoder().decode(T.self, from: data)
-}
-
-/// Build GenerationOptions from parameters.
-private func makeGenerationOptions(
-    temperature: Double?,
-    maxTokens: Int?,
-    seed: UInt64?
-) -> GenerationOptions {
-    let sampling: GenerationOptions.SamplingMode? = seed.map {
-        .random(top: 50, seed: $0)
-    }
-    return GenerationOptions(
-        sampling: sampling,
-        temperature: temperature,
-        maximumResponseTokens: maxTokens
-    )
-}
-
-/// Thread-safe recorder for FoundationModels Tool invocations.
+/// Records tool calls for one response and forwards them to the stream, if any.
 private final class ToolCallRecorder: @unchecked Sendable {
     private let lock = NSLock()
+    private let maxCalls: Int?
     private var calls: [ToolCallDTO] = []
-    private let onToolCall: (@Sendable (ToolCallDTO) -> Void)?
+    private var emitter: StreamEmitter?
 
-    init(onToolCall: (@Sendable (ToolCallDTO) -> Void)? = nil) {
-        self.onToolCall = onToolCall
+    init(maxCalls: Int?) {
+        self.maxCalls = maxCalls
     }
 
-    func record(name: String, arguments: [String: String]) {
-        let call = ToolCallDTO(
-            id: "call_\(UUID().uuidString.prefix(8))",
-            name: name,
-            arguments: arguments
-        )
+    func begin(emitter: StreamEmitter?) {
         lock.lock()
+        defer { lock.unlock() }
+        calls = []
+        self.emitter = emitter
+    }
+
+    /// Returns false when the call limit is reached and the tool must not run.
+    func record(name: String, arguments: [String: String]) throws -> Bool {
+        lock.lock()
+        if let maxCalls, calls.count >= maxCalls {
+            lock.unlock()
+            return false
+        }
+        let call = ToolCallDTO(id: "call_\(UUID().uuidString.prefix(8))", name: name, arguments: arguments)
         calls.append(call)
+        let emitter = self.emitter
         lock.unlock()
-        onToolCall?(call)
+        try emitter?.emit(StreamToolCallDTO(toolCall: call))
+        return true
     }
 
     func snapshot() -> [ToolCallDTO] {
@@ -404,44 +480,52 @@ private final class ToolCallRecorder: @unchecked Sendable {
     }
 }
 
+private let toolCallLimitMessage = "Tool call limit reached."
+
+private func argumentsSchema(name: String, description: String, properties: [DynamicGenerationSchema.Property]) -> GenerationSchema {
+    let root = DynamicGenerationSchema(name: "\(name)_args", description: description, properties: properties)
+    // The schema is built from constant properties, so a failure is a programming error.
+    return try! GenerationSchema(root: root, dependencies: [])
+}
+
 /// Native FoundationModels Tool for OCR and barcode perception on attached images.
 private struct ImagePerceptionTool: FoundationModels.Tool {
+    enum Mode {
+        case ocr
+        case barcode
+    }
+
     let name: String
     let description: String
     let imageDataList: [Data]
-    let mode: String
+    let mode: Mode
     let recorder: ToolCallRecorder
-    let maxCalls: Int?
 
     var parameters: GenerationSchema {
-        let prop = DynamicGenerationSchema.Property(
-            name: "imageIndex",
-            description: "Zero-based index of the attached image to inspect (0 to \(max(0, imageDataList.count - 1))).",
-            schema: DynamicGenerationSchema(type: Int.self),
-            isOptional: false
-        )
-        let root = DynamicGenerationSchema(
-            name: "\(name)_args",
-            description: description,
-            properties: [prop]
-        )
-        return try! GenerationSchema(root: root, dependencies: [])
+        argumentsSchema(name: name, description: description, properties: [
+            DynamicGenerationSchema.Property(
+                name: "imageIndex",
+                description: "Zero-based index of the attached image to inspect (0 to \(max(0, imageDataList.count - 1))).",
+                schema: DynamicGenerationSchema(type: Int.self),
+                isOptional: false
+            ),
+        ])
     }
 
     func call(arguments: GeneratedContent) async throws -> String {
-        if let maxCalls, recorder.snapshot().count >= maxCalls {
-            return "Tool call limit reached."
-        }
         let idx = (try? arguments.value(Int.self, forProperty: "imageIndex")) ?? 0
         guard idx >= 0, idx < imageDataList.count else {
             return "Invalid imageIndex \(idx). Available range: 0..<\(imageDataList.count)."
         }
-        recorder.record(name: name, arguments: ["imageIndex": String(idx)])
-        if mode == "ocr" {
-            let text = executeOCR(on: imageDataList[idx])
+        guard try recorder.record(name: name, arguments: ["imageIndex": String(idx)]) else {
+            return toolCallLimitMessage
+        }
+        switch mode {
+        case .ocr:
+            let text = try executeOCR(on: imageDataList[idx])
             return text.isEmpty ? "No text detected." : text
-        } else {
-            let codes = executeBarcode(on: imageDataList[idx])
+        case .barcode:
+            let codes = try executeBarcode(on: imageDataList[idx])
             return codes.isEmpty ? "No barcodes detected." : codes
         }
     }
@@ -449,32 +533,26 @@ private struct ImagePerceptionTool: FoundationModels.Tool {
 
 /// Native FoundationModels Tool for identifying the dominant language of text.
 private struct IdentifyLanguageTool: FoundationModels.Tool {
-    let name = "identify_language"
+    let name: String
     let description: String
     let recorder: ToolCallRecorder
-    let maxCalls: Int?
 
     var parameters: GenerationSchema {
-        let prop = DynamicGenerationSchema.Property(
-            name: "text",
-            description: "The text snippet whose language should be identified.",
-            schema: DynamicGenerationSchema(type: String.self),
-            isOptional: false
-        )
-        let root = DynamicGenerationSchema(
-            name: "identify_language_args",
-            description: description,
-            properties: [prop]
-        )
-        return try! GenerationSchema(root: root, dependencies: [])
+        argumentsSchema(name: name, description: description, properties: [
+            DynamicGenerationSchema.Property(
+                name: "text",
+                description: "The text snippet whose language should be identified.",
+                schema: DynamicGenerationSchema(type: String.self),
+                isOptional: false
+            ),
+        ])
     }
 
     func call(arguments: GeneratedContent) async throws -> String {
-        if let maxCalls, recorder.snapshot().count >= maxCalls {
-            return "Tool call limit reached."
-        }
         let text = (try? arguments.value(String.self, forProperty: "text")) ?? ""
-        recorder.record(name: name, arguments: ["textLength": String(text.count)])
+        guard try recorder.record(name: name, arguments: ["textLength": String(text.count)]) else {
+            return toolCallLimitMessage
+        }
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
         guard let dominant = recognizer.dominantLanguage else {
@@ -487,64 +565,49 @@ private struct IdentifyLanguageTool: FoundationModels.Tool {
 
 /// Native FoundationModels Tool for retrieving current local date, time, timezone, and locale.
 private struct CurrentDateTimeTool: FoundationModels.Tool {
-    let name = "current_datetime"
+    let name: String
     let description: String
     let recorder: ToolCallRecorder
-    let maxCalls: Int?
 
     var parameters: GenerationSchema {
-        let root = DynamicGenerationSchema(
-            name: "current_datetime_args",
-            description: description,
-            properties: []
-        )
-        return try! GenerationSchema(root: root, dependencies: [])
+        argumentsSchema(name: name, description: description, properties: [])
     }
 
     func call(arguments: GeneratedContent) async throws -> String {
-        if let maxCalls, recorder.snapshot().count >= maxCalls {
-            return "Tool call limit reached."
+        guard try recorder.record(name: name, arguments: [:]) else {
+            return toolCallLimitMessage
         }
-        recorder.record(name: name, arguments: [:])
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = TimeZone.current
         formatter.formatOptions = [.withInternetDateTime, .withTimeZone]
         let iso = formatter.string(from: Date())
-        let tz = TimeZone.current.identifier
-        let locale = Locale.current.identifier
-        return "iso8601=\(iso), timezone=\(tz), locale=\(locale)"
+        return "iso8601=\(iso), timezone=\(TimeZone.current.identifier), locale=\(Locale.current.identifier)"
     }
 }
 
 /// Native FoundationModels Tool for reading plain text from the macOS clipboard.
 private struct ReadClipboardTool: FoundationModels.Tool {
-    let name = "read_clipboard"
+    private static let maxChars = 4000
+
+    let name: String
     let description: String
     let recorder: ToolCallRecorder
-    let maxCalls: Int?
 
     var parameters: GenerationSchema {
-        let root = DynamicGenerationSchema(
-            name: "read_clipboard_args",
-            description: description,
-            properties: []
-        )
-        return try! GenerationSchema(root: root, dependencies: [])
+        argumentsSchema(name: name, description: description, properties: [])
     }
 
     func call(arguments: GeneratedContent) async throws -> String {
-        if let maxCalls, recorder.snapshot().count >= maxCalls {
-            return "Tool call limit reached."
-        }
         let rawText = NSPasteboard.general.string(forType: .string) ?? ""
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        recorder.record(name: name, arguments: ["charCount": String(trimmed.count)])
+        guard try recorder.record(name: name, arguments: ["charCount": String(trimmed.count)]) else {
+            return toolCallLimitMessage
+        }
         if trimmed.isEmpty {
             return "Clipboard is empty or does not contain plain text."
         }
-        let maxChars = 4000
-        if trimmed.count > maxChars {
-            return String(trimmed.prefix(maxChars)) + "\n...[truncated]"
+        if trimmed.count > Self.maxChars {
+            return String(trimmed.prefix(Self.maxChars)) + "\n...[truncated]"
         }
         return trimmed
     }
@@ -552,27 +615,22 @@ private struct ReadClipboardTool: FoundationModels.Tool {
 
 /// Native FoundationModels Tool for inspecting local device and OS diagnostics.
 private struct DeviceInfoTool: FoundationModels.Tool {
-    let name = "device_info"
+    private static let bytesPerGB = 1_073_741_824.0
+
+    let name: String
     let description: String
     let recorder: ToolCallRecorder
-    let maxCalls: Int?
 
     var parameters: GenerationSchema {
-        let root = DynamicGenerationSchema(
-            name: "device_info_args",
-            description: description,
-            properties: []
-        )
-        return try! GenerationSchema(root: root, dependencies: [])
+        argumentsSchema(name: name, description: description, properties: [])
     }
 
     func call(arguments: GeneratedContent) async throws -> String {
-        if let maxCalls, recorder.snapshot().count >= maxCalls {
-            return "Tool call limit reached."
+        guard try recorder.record(name: name, arguments: [:]) else {
+            return toolCallLimitMessage
         }
-        recorder.record(name: name, arguments: [:])
         let info = ProcessInfo.processInfo
-        let memoryGB = String(format: "%.1f GB", Double(info.physicalMemory) / 1_073_741_824.0)
+        let memoryGB = String(format: "%.1f GB", Double(info.physicalMemory) / Self.bytesPerGB)
         let thermal: String
         switch info.thermalState {
         case .nominal: thermal = "nominal"
@@ -585,106 +643,253 @@ private struct DeviceInfoTool: FoundationModels.Tool {
     }
 }
 
-private func buildPerceptionTools(
+/// Build the tools a request asks for.
+///
+/// Throws `INVALID_ARGUMENTS` for anything the bridge cannot execute: a tool type that is
+/// not built in (including `custom`), a tool with `parameters`, a tool listed twice, and
+/// images that no `ocr` or `barcode` tool reads. `ocr` and `barcode` are left out when
+/// there are no images, because they have nothing to inspect.
+private func buildTools(
     from toolDTOs: [ToolDTO]?,
     toolChoice: String?,
     images: [ImageSourceDTO]?,
-    maxToolCalls: Int?,
     recorder: ToolCallRecorder
-) -> [any FoundationModels.Tool] {
-    guard toolChoice != "none",
-          let toolDTOs, !toolDTOs.isEmpty else {
-        return []
+) throws -> [any FoundationModels.Tool] {
+    let imageDataList = try (images ?? []).enumerated().map { index, image in
+        guard let data = getImageData(from: image) else {
+            throw BridgeError.invalidArguments("Image \(index) could not be read")
+        }
+        return data
     }
-    let imageDataList = (images ?? []).compactMap { getImageData(from: $0) }
+    let requested = toolChoice == "none" ? [] : (toolDTOs ?? [])
 
     var result: [any FoundationModels.Tool] = []
-    var seenModes: Set<String> = []
-    for tool in toolDTOs {
-        let toolName = (tool.name ?? tool.type).lowercased()
-        if (toolName == "ocr" || toolName == "perception.ocr" || tool.type == "ocr") && !seenModes.contains("ocr") && !imageDataList.isEmpty {
-            seenModes.insert("ocr")
+    var seenTypes: Set<String> = []
+    for tool in requested {
+        guard !seenTypes.contains(tool.type) else {
+            throw BridgeError.invalidArguments("Tool '\(tool.type)' is listed more than once")
+        }
+        seenTypes.insert(tool.type)
+        guard tool.parameters == nil else {
+            throw BridgeError.invalidArguments(
+                "Tool '\(tool.name ?? tool.type)' has parameters, but only built-in tools without parameters are supported"
+            )
+        }
+        let name = tool.name ?? tool.type
+        switch tool.type {
+        case "ocr" where !imageDataList.isEmpty:
             result.append(ImagePerceptionTool(
-                name: "ocr",
+                name: name,
                 description: tool.description ?? "Recognize printed and handwritten text in an attached image by imageIndex.",
                 imageDataList: imageDataList,
-                mode: "ocr",
-                recorder: recorder,
-                maxCalls: maxToolCalls
+                mode: .ocr,
+                recorder: recorder
             ))
-        } else if (toolName == "barcode" || toolName == "perception.barcode" || tool.type == "barcode") && !seenModes.contains("barcode") && !imageDataList.isEmpty {
-            seenModes.insert("barcode")
+        case "barcode" where !imageDataList.isEmpty:
             result.append(ImagePerceptionTool(
-                name: "barcode",
+                name: name,
                 description: tool.description ?? "Detect and decode 1D/2D barcodes or QR codes in an attached image by imageIndex.",
                 imageDataList: imageDataList,
-                mode: "barcode",
-                recorder: recorder,
-                maxCalls: maxToolCalls
+                mode: .barcode,
+                recorder: recorder
             ))
-        } else if (toolName == "identify_language" || toolName == "language_id" || tool.type == "identify_language") && !seenModes.contains("identify_language") {
-            seenModes.insert("identify_language")
+        case "ocr", "barcode":
+            continue
+        case "identify_language":
             result.append(IdentifyLanguageTool(
+                name: name,
                 description: tool.description ?? "Identify the dominant language (BCP-47 tag) of a text snippet.",
-                recorder: recorder,
-                maxCalls: maxToolCalls
+                recorder: recorder
             ))
-        } else if (toolName == "current_datetime" || toolName == "datetime" || tool.type == "current_datetime") && !seenModes.contains("current_datetime") {
-            seenModes.insert("current_datetime")
+        case "current_datetime":
             result.append(CurrentDateTimeTool(
+                name: name,
                 description: tool.description ?? "Get the current local date, time, timezone, and user locale.",
-                recorder: recorder,
-                maxCalls: maxToolCalls
+                recorder: recorder
             ))
-        } else if (toolName == "read_clipboard" || toolName == "clipboard" || tool.type == "read_clipboard") && !seenModes.contains("read_clipboard") {
-            seenModes.insert("read_clipboard")
+        case "read_clipboard":
             result.append(ReadClipboardTool(
+                name: name,
                 description: tool.description ?? "Read the current plain-text contents of the system clipboard.",
-                recorder: recorder,
-                maxCalls: maxToolCalls
+                recorder: recorder
             ))
-        } else if (toolName == "device_info" || toolName == "system_info" || tool.type == "device_info") && !seenModes.contains("device_info") {
-            seenModes.insert("device_info")
+        case "device_info":
             result.append(DeviceInfoTool(
+                name: name,
                 description: tool.description ?? "Get OS version, CPU count, memory, thermal state, and low-power mode status.",
-                recorder: recorder,
-                maxCalls: maxToolCalls
+                recorder: recorder
             ))
+        default:
+            throw BridgeError.invalidArguments(
+                "Tool '\(tool.name ?? tool.type)' of type '\(tool.type)' is not supported; only built-in tools can run"
+            )
         }
+    }
+
+    if !imageDataList.isEmpty && !result.contains(where: { $0 is ImagePerceptionTool }) {
+        throw BridgeError.invalidArguments(
+            "Images are only read by the ocr and barcode tools; enable one of them to use images"
+        )
+    }
+    if toolChoice == "required" && result.isEmpty {
+        throw BridgeError.invalidArguments("toolChoice is 'required' but no tool is available")
     }
     return result
 }
 
-private func makeSystemLanguageModel(
-    modelTarget: String? = nil,
-    useCase: String? = nil
-) -> SystemLanguageModel {
-    let normalizedUseCase = (useCase ?? "").lowercased()
-    let normalizedTarget = (modelTarget ?? "").lowercased()
+// MARK: - Model and Session Setup
+
+private let privateCloudComputeTarget = "private-cloud-compute"
+
+/// FoundationModels exposes no API to choose a Private Cloud Compute model, so the
+/// `private-cloud-compute` target is rejected instead of silently running on-device.
+private func makeSystemLanguageModel(modelTarget: String?, useCase: String?) throws -> SystemLanguageModel {
+    let isContentTagging: Bool
+    switch modelTarget?.lowercased() {
+    case nil, "system":
+        isContentTagging = false
+    case "content-tagging", "contenttagging":
+        isContentTagging = true
+    case privateCloudComputeTarget:
+        throw BridgeError.invalidArguments(
+            "Model target '\(privateCloudComputeTarget)' is not available: FoundationModels on this OS only runs on-device models"
+        )
+    case let other?:
+        throw BridgeError.invalidArguments("Unknown model target '\(other)'")
+    }
     let resolvedUseCase: SystemLanguageModel.UseCase =
-        (normalizedUseCase == "contenttagging" || normalizedTarget == "content-tagging" || normalizedTarget == "contenttagging")
-        ? .contentTagging
-        : .general
+        (isContentTagging || useCase?.lowercased() == "contenttagging") ? .contentTagging : .general
     return SystemLanguageModel(useCase: resolvedUseCase, guardrails: .default)
 }
 
-/// Create a LanguageModelSession with optional system prompt, tools, target, and use case.
-private func makeSession(
-    systemPrompt: String?,
+/// Sampling with a seed but no top-p or top-k considers every token, as unseeded sampling does.
+private let fullProbabilityMass = 1.0
+
+private func makeGenerationOptions(
     temperature: Double?,
     maxTokens: Int?,
-    seed: UInt64?,
-    modelTarget: String? = nil,
-    useCase: String? = nil,
-    tools: [any FoundationModels.Tool] = []
+    topP: Double? = nil,
+    topK: Int? = nil,
+    seed: UInt64? = nil
+) throws -> GenerationOptions {
+    let sampling: GenerationOptions.SamplingMode?
+    switch (topP, topK) {
+    case (.some, .some):
+        throw BridgeError.invalidArguments("Set topP or topK, not both")
+    case let (topP?, nil):
+        guard topP > 0, topP <= 1 else {
+            throw BridgeError.invalidArguments("topP must be greater than 0 and at most 1")
+        }
+        sampling = .random(probabilityThreshold: topP, seed: seed)
+    case let (nil, topK?):
+        guard topK > 0 else {
+            throw BridgeError.invalidArguments("topK must be at least 1")
+        }
+        sampling = .random(top: topK, seed: seed)
+    case (nil, nil):
+        sampling = seed.map { .random(probabilityThreshold: fullProbabilityMass, seed: $0) }
+    }
+    return GenerationOptions(sampling: sampling, temperature: temperature, maximumResponseTokens: maxTokens)
+}
+
+/// FoundationModels has no tool-choice setting, so `required` is an instruction to the
+/// model, not a guarantee.
+private func makeInstructions(systemPrompt: String?, toolChoice: String?, tools: [any FoundationModels.Tool]) -> String? {
+    var parts: [String] = []
+    if let systemPrompt, !systemPrompt.isEmpty {
+        parts.append(systemPrompt)
+    }
+    if toolChoice == "required" && !tools.isEmpty {
+        parts.append("You must call at least one of the available tools before answering.")
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+}
+
+private func makeSession(
+    model: SystemLanguageModel,
+    tools: [any FoundationModels.Tool],
+    systemPrompt: String?,
+    toolChoice: String?
 ) -> LanguageModelSession {
-    let model = makeSystemLanguageModel(modelTarget: modelTarget, useCase: useCase)
-    let instructions: String? = (systemPrompt?.isEmpty == false) ? systemPrompt : nil
-    return LanguageModelSession(
+    LanguageModelSession(
         model: model,
         tools: tools,
-        instructions: instructions
+        instructions: makeInstructions(systemPrompt: systemPrompt, toolChoice: toolChoice, tools: tools).map { Instructions($0) }
     )
+}
+
+/// A single-shot generation, ready to run.
+private struct PreparedGeneration: @unchecked Sendable {
+    let session: LanguageModelSession
+    let prompt: String
+    let schema: GenerationSchema?
+    let wantsJSON: Bool
+    let options: GenerationOptions
+    let recorder: ToolCallRecorder
+}
+
+private func prepareGeneration(_ opts: GenerateOptionsDTO) throws -> PreparedGeneration {
+    let recorder = ToolCallRecorder(maxCalls: opts.maxToolCalls)
+    let tools = try buildTools(from: opts.tools, toolChoice: opts.toolChoice, images: opts.images, recorder: recorder)
+    let model = try makeSystemLanguageModel(modelTarget: opts.modelTarget, useCase: opts.useCase)
+    let options = try makeGenerationOptions(
+        temperature: opts.temperature,
+        maxTokens: opts.maxTokens,
+        topP: opts.topP,
+        topK: opts.topK,
+        seed: opts.seed
+    )
+
+    var prompt = opts.prompt
+    if let imageCount = opts.images?.count, imageCount > 0 {
+        prompt += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
+    }
+    let schemaString = opts.responseSchema?.rawJSON
+    let schema = buildGenerationSchema(from: schemaString)
+    if schema == nil {
+        prompt = preparePromptWithSchema(prompt: prompt, schemaString: schemaString)
+    }
+
+    return PreparedGeneration(
+        session: makeSession(model: model, tools: tools, systemPrompt: opts.systemPrompt, toolChoice: opts.toolChoice),
+        prompt: prompt,
+        schema: schema,
+        wantsJSON: opts.responseSchema != nil,
+        options: options,
+        recorder: recorder
+    )
+}
+
+private func respond(_ request: PreparedGeneration) async throws -> String {
+    if let schema = request.schema {
+        let response = try await request.session.respond(to: request.prompt, schema: schema, options: request.options)
+        return response.content.jsonString
+    }
+    let response = try await request.session.respond(to: request.prompt, options: request.options)
+    return request.wantsJSON ? sanitizeJSONOutput(response.content) : response.content
+}
+
+/// Stream plain text as deltas, then send `done` with the full content.
+///
+/// Snapshots of a structured response are complete JSON documents whose key order can
+/// change, so no suffix of one is a continuation of the previous one. A request with a
+/// response schema therefore sends no deltas, only `done`.
+private func streamResponse(
+    session: LanguageModelSession,
+    prompt: String,
+    options: GenerationOptions,
+    emitter: StreamEmitter
+) async throws {
+    var emitted = ""
+    var latest = ""
+    for try await snapshot in session.streamResponse(to: prompt, options: options) {
+        latest = snapshot.content
+        if latest.count > emitted.count, latest.hasPrefix(emitted) {
+            try emitter.emit(StreamDeltaDTO(content: String(latest.dropFirst(emitted.count))))
+            emitted = latest
+        }
+    }
+    try emitter.emit(StreamDoneDTO(content: latest, finishReason: "stop"))
 }
 
 /// Run an async block synchronously by blocking the calling thread.
@@ -704,6 +909,25 @@ private func runBlocking<T>(_ body: @escaping @Sendable () async throws -> T) th
     return try result!.get()
 }
 
+/// Run a stream and return nil on success or an error envelope.
+///
+/// When the Rust handler stopped the stream, Rust already holds the handler's error, so
+/// nothing is returned for it.
+private func runStream(
+    context: UnsafeMutableRawPointer,
+    callback: @escaping StreamCallback,
+    _ body: @escaping @Sendable (StreamEmitter) async throws -> Void
+) -> UnsafeMutablePointer<CChar>? {
+    let emitter = StreamEmitter(context: context, callback: callback)
+    defer { emitter.close() }
+    do {
+        try runBlocking { try await body(emitter) }
+        return nil
+    } catch {
+        return emitter.isStoppedByHandler ? nil : errorCString(error)
+    }
+}
+
 // MARK: - JSON DTOs (matching Rust camelCase serde)
 
 private struct ToolDTO: Decodable {
@@ -711,20 +935,12 @@ private struct ToolDTO: Decodable {
     let name: String?
     let description: String?
     let parameters: AnyCodableDTO?
-
-    enum CodingKeys: String, CodingKey {
-        case type, name, description, parameters
-    }
 }
 
 private struct ToolCallDTO: Encodable {
     let id: String
     let name: String
     let arguments: [String: String]
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, arguments
-    }
 }
 
 private struct GenerateOptionsDTO: Decodable {
@@ -742,10 +958,6 @@ private struct GenerateOptionsDTO: Decodable {
     let topP: Double?
     let topK: Int?
     let seed: UInt64?
-
-    enum CodingKeys: String, CodingKey {
-        case prompt, images, responseSchema, modelTarget, useCase, tools, toolChoice, maxToolCalls, systemPrompt, temperature, maxTokens, topP, topK, seed
-    }
 }
 
 private struct SessionOptionsDTO: Decodable {
@@ -757,10 +969,6 @@ private struct SessionOptionsDTO: Decodable {
     let systemPrompt: String?
     let temperature: Double?
     let maxTokens: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case modelTarget, useCase, tools, toolChoice, maxToolCalls, systemPrompt, temperature, maxTokens
-    }
 }
 
 private struct GenerateResultDTO: Encodable {
@@ -768,21 +976,6 @@ private struct GenerateResultDTO: Encodable {
     let model: String
     let finishReason: String
     let toolCalls: [ToolCallDTO]
-    let usage: UsageDTO?
-
-    enum CodingKeys: String, CodingKey {
-        case content, model, finishReason, toolCalls, usage
-    }
-}
-
-private struct UsageDTO: Encodable {
-    let promptTokens: Int?
-    let completionTokens: Int?
-    let totalTokens: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case promptTokens, completionTokens, totalTokens
-    }
 }
 
 private struct AvailabilityDTO: Encodable {
@@ -795,10 +988,6 @@ private struct ModelTargetInfoDTO: Encodable {
     let name: String
     let contextWindow: Int
     let onDevice: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, contextWindow, onDevice
-    }
 }
 
 private struct ModelInfoDTO: Encodable {
@@ -809,10 +998,6 @@ private struct ModelInfoDTO: Encodable {
     let onDevice: Bool
     let capabilities: ModelCapabilitiesDTO
     let availableTargets: [ModelTargetInfoDTO]
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, provider, contextWindow, onDevice, capabilities, availableTargets
-    }
 }
 
 private struct ModelCapabilitiesDTO: Encodable {
@@ -828,62 +1013,25 @@ private struct ModelCapabilitiesDTO: Encodable {
     let multimodal: Bool
     let structuredOutput: Bool
     let toolCalling: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case streaming, systemPrompts, temperatureControl, maxTokensControl
-        case seedSupport, topPSupport, topKSupport, summarize, rewrite
-        case multimodal, structuredOutput, toolCalling
-    }
 }
 
 private struct StreamToolCallDTO: Encodable {
-    let type_ = "toolCall"
+    let type = "toolCall"
     let toolCall: ToolCallDTO
-
-    enum CodingKeys: String, CodingKey {
-        case type_ = "type"
-        case toolCall
-    }
 }
 
 private struct StreamDeltaDTO: Encodable {
-    let type_ = "delta"
+    let type = "delta"
     let content: String
-
-    enum CodingKeys: String, CodingKey {
-        case type_ = "type"
-        case content
-    }
 }
 
 private struct StreamDoneDTO: Encodable {
-    let type_ = "done"
+    let type = "done"
     let content: String
     let finishReason: String
-    let usage: UsageDTO?
-
-    enum CodingKeys: String, CodingKey {
-        case type_ = "type"
-        case content, finishReason, usage
-    }
 }
 
-private struct StreamErrorDTO: Encodable {
-    let type_ = "error"
-    let message: String
-
-    enum CodingKeys: String, CodingKey {
-        case type_ = "type"
-        case message
-    }
-}
-
-// MARK: - Callback Type
-
-public typealias StreamCallback = @convention(c) (
-    UnsafeMutableRawPointer,   // context (Rust-owned, passed back opaquely)
-    UnsafePointer<CChar>       // JSON event string
-) -> Void
+private let modelID = "apple-foundation-model"
 
 // MARK: - FFI Functions
 
@@ -894,11 +1042,8 @@ public func freeString(_ ptr: UnsafeMutablePointer<CChar>?) {
 
 @_cdecl("swift_llm_check_availability")
 public func checkAvailability() -> UnsafeMutablePointer<CChar>? {
-    let model = SystemLanguageModel(guardrails: .default)
-    let availability = model.availability
-
     let dto: AvailabilityDTO
-    switch availability {
+    switch SystemLanguageModel(guardrails: .default).availability {
     case .available:
         dto = AvailabilityDTO(available: true, reason: nil)
     case .unavailable(let reason):
@@ -911,31 +1056,12 @@ public func checkAvailability() -> UnsafeMutablePointer<CChar>? {
 
 @_cdecl("swift_llm_get_model_info")
 public func getModelInfo() -> UnsafeMutablePointer<CChar>? {
-    let targets = [
-        ModelTargetInfoDTO(
-            id: "system",
-            name: "Apple Foundation Models (On-Device)",
-            contextWindow: 4096,
-            onDevice: true
-        ),
-        ModelTargetInfoDTO(
-            id: "content-tagging",
-            name: "Apple Foundation Models (Content Tagging)",
-            contextWindow: 4096,
-            onDevice: true
-        ),
-        ModelTargetInfoDTO(
-            id: "private-cloud-compute",
-            name: "Apple Foundation Models (Private Cloud Compute)",
-            contextWindow: 32768,
-            onDevice: false
-        )
-    ]
+    let contextWindow = SystemLanguageModel.default.contextSize
     let dto = ModelInfoDTO(
-        id: "apple-foundation-model",
+        id: modelID,
         name: "Apple Foundation Model",
         provider: "apple-foundationmodels",
-        contextWindow: 4096,
+        contextWindow: contextWindow,
         onDevice: true,
         capabilities: ModelCapabilitiesDTO(
             streaming: true,
@@ -943,92 +1069,46 @@ public func getModelInfo() -> UnsafeMutablePointer<CChar>? {
             temperatureControl: true,
             maxTokensControl: true,
             seedSupport: true,
-            topPSupport: false,
-            topKSupport: false,
+            topPSupport: true,
+            topKSupport: true,
             summarize: true,
             rewrite: true,
-            multimodal: true,
+            multimodal: false,
             structuredOutput: true,
             toolCalling: true
         ),
-        availableTargets: targets
+        availableTargets: [
+            ModelTargetInfoDTO(
+                id: "system",
+                name: "Apple Foundation Models (On-Device)",
+                contextWindow: contextWindow,
+                onDevice: true
+            ),
+            ModelTargetInfoDTO(
+                id: "content-tagging",
+                name: "Apple Foundation Models (Content Tagging)",
+                contextWindow: contextWindow,
+                onDevice: true
+            ),
+        ]
     )
     return jsonCString(dto)
 }
 
 @_cdecl("swift_llm_generate")
 public func generate(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
-    let jsonStr = String(cString: optionsJSON)
-    guard let data = jsonStr.data(using: .utf8),
-          let opts = try? JSONDecoder().decode(GenerateOptionsDTO.self, from: data) else {
-        return errorCString("Failed to parse generate options")
-    }
-
-    let recorder = ToolCallRecorder()
-    let perceptionTools = buildPerceptionTools(
-        from: opts.tools,
-        toolChoice: opts.toolChoice,
-        images: opts.images,
-        maxToolCalls: opts.maxToolCalls,
-        recorder: recorder
-    )
-
-    var promptWithImageHint = opts.prompt
-    if !perceptionTools.isEmpty, let imageCount = opts.images?.count, imageCount > 0 {
-        promptWithImageHint += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
-        if opts.toolChoice == "required" {
-            promptWithImageHint += "\nYou must invoke at least one available tool before answering."
-        }
-    }
-
     do {
-        let content: String = try runBlocking {
-            let session = makeSession(
-                systemPrompt: opts.systemPrompt,
-                temperature: opts.temperature,
-                maxTokens: opts.maxTokens,
-                seed: opts.seed,
-                modelTarget: opts.modelTarget,
-                useCase: opts.useCase,
-                tools: perceptionTools
-            )
-            let genOpts = makeGenerationOptions(
-                temperature: opts.temperature,
-                maxTokens: opts.maxTokens,
-                seed: opts.seed
-            )
-            let _ = opts.images?.compactMap { makeImageSegment(from: $0) }
-            if let generationSchema = buildGenerationSchema(from: opts.responseSchema?.rawJSON) {
-                let response = try await session.respond(
-                    to: promptWithImageHint,
-                    schema: generationSchema,
-                    options: genOpts
-                )
-                return response.content.jsonString
-            } else {
-                let promptText = preparePromptWithSchema(
-                    prompt: promptWithImageHint,
-                    schemaString: opts.responseSchema?.rawJSON
-                )
-                let response = try await session.respond(to: promptText, options: genOpts)
-                var resultText = response.content
-                if opts.responseSchema != nil {
-                    resultText = sanitizeJSONOutput(resultText)
-                }
-                return resultText
-            }
-        }
-        let result = GenerateResultDTO(
+        let request = try prepareGeneration(try decodeOptions(optionsJSON))
+        request.recorder.begin(emitter: nil)
+        let content = try runBlocking { try await respond(request) }
+        return jsonCString(GenerateResultDTO(
             content: content,
-            model: "apple-foundation-model",
+            model: modelID,
             finishReason: "stop",
-            toolCalls: recorder.snapshot(),
-            usage: nil
-        )
-        return jsonCString(result)
+            toolCalls: request.recorder.snapshot()
+        ))
     } catch {
-        let (msg, code) = mapError(error)
-        return errorCString("Generation failed: \(msg)", code: code)
+        return errorCString(error)
     }
 }
 
@@ -1037,152 +1117,47 @@ public func generateStream(
     _ optionsJSON: UnsafePointer<CChar>,
     _ context: UnsafeMutableRawPointer,
     _ callback: StreamCallback
-) -> Int32 {
-    let jsonStr = String(cString: optionsJSON)
-    guard let data = jsonStr.data(using: .utf8),
-          let opts = try? JSONDecoder().decode(GenerateOptionsDTO.self, from: data) else {
-        let errorJSON = "{\"type\":\"error\",\"message\":\"Failed to parse options\"}"
-        errorJSON.withCString { callback(context, $0) }
-        return -1
-    }
-
-    let rawAddress = UInt(bitPattern: context)
-    let recorder = ToolCallRecorder { tc in
-        let stc = StreamToolCallDTO(toolCall: tc)
-        if let stcJSON = jsonCString(stc),
-           let ptr = UnsafeMutableRawPointer(bitPattern: rawAddress) {
-            callback(ptr, stcJSON)
-            free(stcJSON)
-        }
-    }
-    let perceptionTools = buildPerceptionTools(
-        from: opts.tools,
-        toolChoice: opts.toolChoice,
-        images: opts.images,
-        maxToolCalls: opts.maxToolCalls,
-        recorder: recorder
-    )
-
-    var promptWithImageHint = opts.prompt
-    if !perceptionTools.isEmpty, let imageCount = opts.images?.count, imageCount > 0 {
-        promptWithImageHint += "\n\n[Attached images available for perception tools: indices 0..<\(imageCount)]"
-        if opts.toolChoice == "required" {
-            promptWithImageHint += "\nYou must invoke at least one available tool before answering."
-        }
-    }
-
+) -> UnsafeMutablePointer<CChar>? {
+    let request: PreparedGeneration
     do {
-        try runBlocking {
-            let session = makeSession(
-                systemPrompt: opts.systemPrompt,
-                temperature: opts.temperature,
-                maxTokens: opts.maxTokens,
-                seed: opts.seed,
-                modelTarget: opts.modelTarget,
-                useCase: opts.useCase,
-                tools: perceptionTools
-            )
-            let genOpts = makeGenerationOptions(
-                temperature: opts.temperature,
-                maxTokens: opts.maxTokens,
-                seed: opts.seed
-            )
-            let _ = opts.images?.compactMap { makeImageSegment(from: $0) }
-            var previousContent = ""
-
-            if let generationSchema = buildGenerationSchema(from: opts.responseSchema?.rawJSON) {
-                let stream = session.streamResponse(
-                    to: Prompt(promptWithImageHint),
-                    schema: generationSchema,
-                    options: genOpts
-                )
-                for try await snapshot in stream {
-                    let currentContent = snapshot.rawContent.jsonString
-                    if currentContent.count > previousContent.count {
-                        let idx = currentContent.index(
-                            currentContent.startIndex,
-                            offsetBy: previousContent.count
-                        )
-                        let delta = String(currentContent[idx...])
-                        let deltaDTO = StreamDeltaDTO(content: delta)
-                        if let deltaJSON = jsonCString(deltaDTO) {
-                            callback(context, deltaJSON)
-                            free(deltaJSON)
-                        }
-                    }
-                    previousContent = currentContent
-                }
-            } else {
-                let promptText = preparePromptWithSchema(
-                    prompt: promptWithImageHint,
-                    schemaString: opts.responseSchema?.rawJSON
-                )
-                let stream = session.streamResponse(to: promptText, options: genOpts)
-                for try await snapshot in stream {
-                    let currentContent = snapshot.content
-                    if currentContent.count > previousContent.count {
-                        let idx = currentContent.index(
-                            currentContent.startIndex,
-                            offsetBy: previousContent.count
-                        )
-                        let delta = String(currentContent[idx...])
-                        let deltaDTO = StreamDeltaDTO(content: delta)
-                        if let deltaJSON = jsonCString(deltaDTO) {
-                            callback(context, deltaJSON)
-                            free(deltaJSON)
-                        }
-                    }
-                    previousContent = currentContent
-                }
-            }
-
-            // Send done event
-            var finalContent = previousContent
-            if opts.responseSchema != nil && buildGenerationSchema(from: opts.responseSchema?.rawJSON) == nil {
-                finalContent = sanitizeJSONOutput(finalContent)
-            }
-            let doneDTO = StreamDoneDTO(
-                content: finalContent,
-                finishReason: "stop",
-                usage: nil
-            )
-            if let doneJSON = jsonCString(doneDTO) {
-                callback(context, doneJSON)
-                free(doneJSON)
-            }
-        }
-        return 0
+        request = try prepareGeneration(try decodeOptions(optionsJSON))
     } catch {
-        let errDTO = StreamErrorDTO(message: "Stream failed: \(error.localizedDescription)")
-        if let errJSON = jsonCString(errDTO) {
-            callback(context, errJSON)
-            free(errJSON)
+        return errorCString(error)
+    }
+    return runStream(context: context, callback: callback) { emitter in
+        request.recorder.begin(emitter: emitter)
+        if request.wantsJSON {
+            let content = try await respond(request)
+            try emitter.emit(StreamDoneDTO(content: content, finishReason: "stop"))
+        } else {
+            try await streamResponse(
+                session: request.session,
+                prompt: request.prompt,
+                options: request.options,
+                emitter: emitter
+            )
         }
-        return -1
     }
 }
 
 @_cdecl("swift_llm_create_session")
 public func createSession(_ optionsJSON: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
-    let jsonStr = String(cString: optionsJSON)
-    guard let data = jsonStr.data(using: .utf8),
-          let opts = try? JSONDecoder().decode(SessionOptionsDTO.self, from: data) else {
-        return errorCString("Failed to parse session options")
+    do {
+        let opts: SessionOptionsDTO = try decodeOptions(optionsJSON)
+        let recorder = ToolCallRecorder(maxCalls: opts.maxToolCalls)
+        let tools = try buildTools(from: opts.tools, toolChoice: opts.toolChoice, images: nil, recorder: recorder)
+        let model = try makeSystemLanguageModel(modelTarget: opts.modelTarget, useCase: opts.useCase)
+        let stored = StoredSession(
+            session: makeSession(model: model, tools: tools, systemPrompt: opts.systemPrompt, toolChoice: opts.toolChoice),
+            options: try makeGenerationOptions(temperature: opts.temperature, maxTokens: opts.maxTokens),
+            recorder: recorder
+        )
+        let sessionID = UUID().uuidString
+        SessionStore.shared.store(stored, id: sessionID)
+        return jsonCString(sessionID)
+    } catch {
+        return errorCString(error)
     }
-
-    let sessionID = UUID().uuidString
-    let session = makeSession(
-        systemPrompt: opts.systemPrompt,
-        temperature: opts.temperature,
-        maxTokens: opts.maxTokens,
-        seed: nil,
-        modelTarget: opts.modelTarget,
-        useCase: opts.useCase
-    )
-    SessionStore.shared.store(session, id: sessionID)
-
-    // Return the session ID as a JSON string
-    return strdup("\"\(sessionID)\"")
 }
 
 @_cdecl("swift_llm_session_send")
@@ -1192,27 +1167,21 @@ public func sessionSend(
 ) -> UnsafeMutablePointer<CChar>? {
     let sessionID = String(cString: sessionIDPtr)
     let message = String(cString: messagePtr)
-
-    guard let session = SessionStore.shared.get(sessionID) else {
-        return errorCString("Session not found: \(sessionID)")
-    }
-
     do {
-        let content: String = try runBlocking {
-            let response = try await session.respond(to: message)
-            return response.content
+        let stored = try SessionStore.shared.acquire(sessionID)
+        defer { SessionStore.shared.release(sessionID) }
+        stored.recorder.begin(emitter: nil)
+        let content = try runBlocking {
+            try await stored.session.respond(to: message, options: stored.options).content
         }
-        let result = GenerateResultDTO(
+        return jsonCString(GenerateResultDTO(
             content: content,
-            model: "apple-foundation-model",
+            model: modelID,
             finishReason: "stop",
-            toolCalls: [],
-            usage: nil
-        )
-        return jsonCString(result)
+            toolCalls: stored.recorder.snapshot()
+        ))
     } catch {
-        let (msg, code) = mapError(error)
-        return errorCString("Session send failed: \(msg)", code: code)
+        return errorCString(error)
     }
 }
 
@@ -1222,120 +1191,23 @@ public func sessionSendStream(
     _ messagePtr: UnsafePointer<CChar>,
     _ context: UnsafeMutableRawPointer,
     _ callback: StreamCallback
-) -> Int32 {
+) -> UnsafeMutablePointer<CChar>? {
     let sessionID = String(cString: sessionIDPtr)
     let message = String(cString: messagePtr)
-
-    guard let session = SessionStore.shared.get(sessionID) else {
-        let errDTO = StreamErrorDTO(message: "Session not found: \(sessionID)")
-        if let errJSON = jsonCString(errDTO) {
-            callback(context, errJSON)
-            free(errJSON)
-        }
-        return -1
-    }
-
+    let stored: StoredSession
     do {
-        try runBlocking {
-            let stream = session.streamResponse(to: message)
-            var previousContent = ""
-
-            for try await snapshot in stream {
-                let currentContent = snapshot.content
-                if currentContent.count > previousContent.count {
-                    let idx = currentContent.index(
-                        currentContent.startIndex,
-                        offsetBy: previousContent.count
-                    )
-                    let delta = String(currentContent[idx...])
-                    let deltaDTO = StreamDeltaDTO(content: delta)
-                    if let deltaJSON = jsonCString(deltaDTO) {
-                        callback(context, deltaJSON)
-                        free(deltaJSON)
-                    }
-                }
-                previousContent = currentContent
-            }
-
-            let doneDTO = StreamDoneDTO(
-                content: previousContent,
-                finishReason: "stop",
-                usage: nil
-            )
-            if let doneJSON = jsonCString(doneDTO) {
-                callback(context, doneJSON)
-                free(doneJSON)
-            }
-        }
-        return 0
+        stored = try SessionStore.shared.acquire(sessionID)
     } catch {
-        let errDTO = StreamErrorDTO(message: "Stream failed: \(error.localizedDescription)")
-        if let errJSON = jsonCString(errDTO) {
-            callback(context, errJSON)
-            free(errJSON)
-        }
-        return -1
+        return errorCString(error)
+    }
+    defer { SessionStore.shared.release(sessionID) }
+    return runStream(context: context, callback: callback) { emitter in
+        stored.recorder.begin(emitter: emitter)
+        try await streamResponse(session: stored.session, prompt: message, options: stored.options, emitter: emitter)
     }
 }
 
 @_cdecl("swift_llm_destroy_session")
 public func destroySession(_ sessionIDPtr: UnsafePointer<CChar>) -> Int32 {
-    let sessionID = String(cString: sessionIDPtr)
-    return SessionStore.shared.remove(sessionID) ? 0 : -1
+    SessionStore.shared.remove(String(cString: sessionIDPtr)) ? 0 : -1
 }
-
-#else
-// FoundationModels not available — provide no-op stubs so the file can still be compiled
-// on older SDKs (though build.rs should skip compilation entirely in that case).
-import Foundation
-
-@_cdecl("swift_llm_free_string")
-public func freeString(_ ptr: UnsafeMutablePointer<CChar>?) { free(ptr) }
-
-@_cdecl("swift_llm_check_availability")
-public func checkAvailability() -> UnsafeMutablePointer<CChar>? {
-    return strdup("{\"available\":false,\"reason\":\"FoundationModels not available\"}")
-}
-
-@_cdecl("swift_llm_get_model_info")
-public func getModelInfo() -> UnsafeMutablePointer<CChar>? {
-    return strdup("{\"error\":\"FoundationModels not available\"}")
-}
-
-@_cdecl("swift_llm_generate")
-public func generate(_ opts: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
-    return strdup("{\"error\":\"FoundationModels not available\"}")
-}
-
-@_cdecl("swift_llm_generate_stream")
-public func generateStream(
-    _ opts: UnsafePointer<CChar>,
-    _ ctx: UnsafeMutableRawPointer,
-    _ cb: @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>) -> Void
-) -> Int32 { return -1 }
-
-@_cdecl("swift_llm_create_session")
-public func createSession(_ opts: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
-    return strdup("{\"error\":\"FoundationModels not available\"}")
-}
-
-@_cdecl("swift_llm_session_send")
-public func sessionSend(
-    _ sid: UnsafePointer<CChar>,
-    _ msg: UnsafePointer<CChar>
-) -> UnsafeMutablePointer<CChar>? {
-    return strdup("{\"error\":\"FoundationModels not available\"}")
-}
-
-@_cdecl("swift_llm_session_send_stream")
-public func sessionSendStream(
-    _ sid: UnsafePointer<CChar>,
-    _ msg: UnsafePointer<CChar>,
-    _ ctx: UnsafeMutableRawPointer,
-    _ cb: @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>) -> Void
-) -> Int32 { return -1 }
-
-@_cdecl("swift_llm_destroy_session")
-public func destroySession(_ sid: UnsafePointer<CChar>) -> Int32 { return -1 }
-
-#endif

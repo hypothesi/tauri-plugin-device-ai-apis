@@ -192,8 +192,9 @@ pub struct SpeechTranscriptEvent {
     pub session_id: SpeechSessionId,
     /// The recognized text so far.
     pub text: String,
-    /// Confidence score from 0.0 to 1.0.
-    pub confidence: f32,
+    /// Confidence score from 0.0 to 1.0. `None` when the recognizer reports no score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
     /// Whether this is a final result or an interim partial transcript.
     pub is_final: bool,
     /// Alternative transcriptions with confidence scores.
@@ -207,8 +208,9 @@ pub struct SpeechTranscriptEvent {
 pub struct RecognitionResult {
     /// The recognized text.
     pub text: String,
-    /// Confidence score from 0.0 to 1.0.
-    pub confidence: f32,
+    /// Confidence score from 0.0 to 1.0. `None` when the recognizer reports no score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
     /// Whether this is a final result or interim.
     pub is_final: bool,
     /// Alternative transcriptions with their confidence scores.
@@ -222,8 +224,9 @@ pub struct RecognitionResult {
 pub struct RecognitionAlternative {
     /// The alternative text.
     pub text: String,
-    /// Confidence score from 0.0 to 1.0.
-    pub confidence: f32,
+    /// Confidence score from 0.0 to 1.0. `None` when the recognizer reports no score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
 }
 
 /// Options for text-to-speech synthesis.
@@ -351,6 +354,9 @@ impl ImageSource {
 }
 
 /// Bounding box for detected elements.
+///
+/// Coordinates are normalized to 0..1 relative to the whole image, with the origin at the
+/// top-left corner and y increasing downward.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoundingBox {
@@ -542,6 +548,8 @@ pub enum BarcodeFormat {
     Pdf417,
     Aztec,
     DataMatrix,
+    /// A symbology the platform detected but this API has no name for.
+    Unknown,
 }
 
 /// A detected barcode.
@@ -602,10 +610,10 @@ pub struct Face {
     /// Face attributes, if classification was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<FaceAttributes>,
-    /// Roll angle (rotation around the axis pointing out of the image).
+    /// Roll angle in degrees (rotation around the axis pointing out of the image).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roll_angle: Option<f32>,
-    /// Yaw angle (rotation around the vertical axis).
+    /// Yaw angle in degrees (rotation around the vertical axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yaw_angle: Option<f32>,
 }
@@ -631,7 +639,8 @@ pub struct FaceLandmarks {
     pub mouth_right: Option<Point>,
 }
 
-/// A 2D point with normalized coordinates.
+/// A 2D point, normalized to 0..1 relative to the whole image, with the origin at the
+/// top-left corner and y increasing downward.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Point {
@@ -797,7 +806,8 @@ pub struct LlmModelCapabilities {
     pub summarize: bool,
     /// Whether text rewriting is supported.
     pub rewrite: bool,
-    /// Whether multimodal input (images) is supported.
+    /// Whether the model itself reads images in the prompt. When false, images are only
+    /// read by the `ocr` and `barcode` tools.
     pub multimodal: bool,
     /// Whether schema-constrained structured output is supported.
     pub structured_output: bool,
@@ -805,15 +815,16 @@ pub struct LlmModelCapabilities {
     pub tool_calling: bool,
 }
 
-/// Information about an available model target (e.g., system on-device vs Private Cloud Compute).
+/// Information about an available model target (e.g., the general on-device model or the
+/// content-tagging adapter).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmModelTargetInfo {
-    /// Target identifier (e.g., "system", "private-cloud-compute").
+    /// Target identifier (e.g., "system", "content-tagging").
     pub id: String,
     /// Human-readable name.
     pub name: String,
-    /// Maximum context window in tokens (e.g., 4096 for system, 32768 for PCC).
+    /// Maximum context window in tokens.
     pub context_window: u32,
     /// Whether this target runs entirely on-device.
     pub on_device: bool,
@@ -846,7 +857,11 @@ pub struct LlmModelInfo {
 pub enum ToolCallingMode {
     /// Model automatically decides whether to call tools.
     Auto,
-    /// Model is required to call at least one tool.
+    /// Ask the model to call at least one tool.
+    ///
+    /// Apple FoundationModels has no tool-choice setting, so on macOS this is an
+    /// instruction added to the session, not a guarantee. It is rejected with
+    /// `INVALID_ARGUMENTS` when no tool is available.
     Required,
     /// Tool calling is disabled.
     None,
@@ -856,15 +871,21 @@ pub enum ToolCallingMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmTool {
-    /// Tool type: "ocr", "barcode", or "custom".
+    /// Built-in tool type: "ocr", "barcode", "identify_language", "current_datetime",
+    /// "read_clipboard", or "device_info".
+    ///
+    /// Only built-in tools can run. Any other type, including "custom", is rejected with
+    /// `INVALID_ARGUMENTS`, as is a type listed twice. "ocr" and "barcode" are left out when
+    /// the request has no images.
     pub r#type: String,
-    /// Optional tool name.
+    /// Name the model sees for the tool. Defaults to the type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Optional description of the tool.
+    /// Description the model sees in place of the built-in one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Optional parameters schema for the tool.
+    /// Not supported: built-in tools define their own arguments. A tool with parameters is
+    /// rejected with `INVALID_ARGUMENTS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parameters: Option<serde_json::Value>,
 }
@@ -970,13 +991,21 @@ pub enum LlmUseCase {
 pub struct LlmGenerateOptions {
     /// The prompt to generate text from.
     pub prompt: String,
-    /// Optional image inputs for multimodal prompts.
+    /// Optional images for the `ocr` and `barcode` tools.
+    ///
+    /// Apple FoundationModels takes text prompts only, so the model never sees the images
+    /// (`LlmModelCapabilities::multimodal` is false on macOS). The model reads them by
+    /// calling `ocr` or `barcode` with an image index. A request with images and neither
+    /// of those tools is rejected with `INVALID_ARGUMENTS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<ImageSource>>,
     /// Optional JSON schema constraining structured output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_schema: Option<serde_json::Value>,
-    /// Optional model target architecture (e.g., "system", "content-tagging", "private-cloud-compute").
+    /// Optional model target: "system" (default) or "content-tagging".
+    ///
+    /// "private-cloud-compute" is accepted by the type, but no current OS lets an app
+    /// choose a Private Cloud Compute model, so macOS rejects it with `INVALID_ARGUMENTS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_target: Option<String>,
     /// Optional model use case specialization.
@@ -988,7 +1017,8 @@ pub struct LlmGenerateOptions {
     /// Mode for tool calling (auto, required, none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<ToolCallingMode>,
-    /// Maximum allowed tool call iterations.
+    /// Maximum number of tool calls in one response. Further calls return a "limit
+    /// reached" message to the model instead of running the tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u32>,
     /// Optional system prompt to set model behavior.
@@ -1000,10 +1030,11 @@ pub struct LlmGenerateOptions {
     /// Maximum number of tokens to generate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
-    /// Top-p (nucleus) sampling parameter.
+    /// Top-p (nucleus) sampling parameter, greater than 0 and at most 1. Cannot be combined
+    /// with `top_k`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
-    /// Top-k sampling parameter.
+    /// Top-k sampling parameter, at least 1. Cannot be combined with `top_p`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
     /// Random seed for reproducible output.
@@ -1032,13 +1063,13 @@ impl LlmGenerateOptions {
         }
     }
 
-    /// Set optional image inputs for multimodal prompting.
+    /// Set the images for the `ocr` and `barcode` tools (see the `images` field).
     pub fn images(mut self, images: Vec<ImageSource>) -> Self {
         self.images = Some(images);
         self
     }
 
-    /// Add a single image input for multimodal prompting.
+    /// Add one image for the `ocr` and `barcode` tools (see the `images` field).
     pub fn with_image(mut self, image: ImageSource) -> Self {
         let mut images = self.images.unwrap_or_default();
         images.push(image);
@@ -1052,7 +1083,7 @@ impl LlmGenerateOptions {
         self
     }
 
-    /// Set the model target (e.g., "system", "content-tagging", "private-cloud-compute").
+    /// Set the model target ("system" or "content-tagging"; see the `model_target` field).
     pub fn model_target(mut self, model_target: impl Into<String>) -> Self {
         self.model_target = Some(model_target.into());
         self
@@ -1128,6 +1159,10 @@ impl LlmGenerateOptions {
 }
 
 /// Why the model stopped generating.
+///
+/// Apple FoundationModels does not report a stop reason, so macOS always reports `Stop`.
+/// A response that hits the content filter or the context window fails with
+/// `LLM_CONTENT_FILTERED` or `LLM_CONTEXT_EXCEEDED` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LlmFinishReason {
@@ -1142,6 +1177,8 @@ pub enum LlmFinishReason {
 }
 
 /// Token usage statistics for a generation.
+///
+/// Apple FoundationModels does not report usage, so macOS never sets it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmUsage {
@@ -1175,8 +1212,22 @@ pub struct LlmGenerateResult {
 }
 
 /// A streaming event from language model generation.
+///
+/// A stream sends zero or more `Delta` and `ToolCall` events, then one `Done` on success.
+/// Concatenating the `Delta` contents gives the `Done` content; `Done.content` is the
+/// complete response either way. A request with a `response_schema` sends no `Delta`
+/// events, because each partial structured response is a complete JSON document whose
+/// keys can be reordered, so only `Done` carries the JSON.
+///
+/// On failure the stream sends one `Error` event, then the stream function returns the
+/// same failure as a typed error. If the event handler itself returns an error, generation
+/// stops, the handler is not called again, and that error is returned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum LlmStreamEvent {
     /// An incremental token/chunk of generated text.
     Delta {
@@ -1193,15 +1244,14 @@ pub enum LlmStreamEvent {
         /// The full generated text.
         content: String,
         /// Why the model stopped generating.
-        #[serde(rename = "finishReason")]
         finish_reason: LlmFinishReason,
         /// Token usage statistics, if available.
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<LlmUsage>,
     },
-    /// An error occurred during generation.
+    /// Generation failed; the stream function returns the typed error.
     Error {
-        /// Error description.
+        /// Error description, the `Display` text of the returned error.
         message: String,
     },
 }
@@ -1210,7 +1260,10 @@ pub enum LlmStreamEvent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmSessionOptions {
-    /// Optional model target architecture (e.g., "system", "content-tagging", "private-cloud-compute").
+    /// Optional model target: "system" (default) or "content-tagging".
+    ///
+    /// "private-cloud-compute" is accepted by the type, but no current OS lets an app
+    /// choose a Private Cloud Compute model, so macOS rejects it with `INVALID_ARGUMENTS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_target: Option<String>,
     /// Optional model use case specialization.
@@ -1222,7 +1275,8 @@ pub struct LlmSessionOptions {
     /// Mode for tool calling (auto, required, none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<ToolCallingMode>,
-    /// Maximum allowed tool call iterations.
+    /// Maximum number of tool calls in one response. Further calls return a "limit
+    /// reached" message to the model instead of running the tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u32>,
     /// Optional system prompt to set model behavior for the session.
@@ -1242,7 +1296,7 @@ impl LlmSessionOptions {
         Self::default()
     }
 
-    /// Set the model target (e.g., "system", "content-tagging", "private-cloud-compute").
+    /// Set the model target ("system" or "content-tagging"; see the `model_target` field).
     pub fn model_target(mut self, model_target: impl Into<String>) -> Self {
         self.model_target = Some(model_target.into());
         self
@@ -1474,11 +1528,11 @@ mod tests {
         let event = SpeechTranscriptEvent {
             session_id: "test-session-123".to_string(),
             text: "Hello world".to_string(),
-            confidence: 0.95,
+            confidence: Some(0.95),
             is_final: false,
             alternatives: vec![RecognitionAlternative {
                 text: "Yellow world".to_string(),
-                confidence: 0.6,
+                confidence: Some(0.6),
             }],
         };
         let json = serde_json::to_string(&event).unwrap();
@@ -1497,11 +1551,11 @@ mod tests {
     fn test_recognition_result_serialization() {
         let result = RecognitionResult {
             text: "Hello world".to_string(),
-            confidence: 0.95,
+            confidence: Some(0.95),
             is_final: true,
             alternatives: vec![RecognitionAlternative {
                 text: "Hello world".to_string(),
-                confidence: 0.95,
+                confidence: Some(0.95),
             }],
         };
         let json = serde_json::to_string(&result).unwrap();
@@ -2007,7 +2061,7 @@ mod tests {
                 top_k_support: false,
                 summarize: true,
                 rewrite: true,
-                multimodal: true,
+                multimodal: false,
                 structured_output: true,
                 tool_calling: true,
             },
@@ -2019,10 +2073,10 @@ mod tests {
                     on_device: true,
                 },
                 LlmModelTargetInfo {
-                    id: "private-cloud-compute".to_string(),
-                    name: "Apple FM Private Cloud Compute".to_string(),
-                    context_window: 32768,
-                    on_device: false,
+                    id: "content-tagging".to_string(),
+                    name: "Apple FM Content Tagging".to_string(),
+                    context_window: 4096,
+                    on_device: true,
                 },
             ],
         };
@@ -2031,8 +2085,7 @@ mod tests {
         assert!(json.contains("\"onDevice\":true"));
         assert!(json.contains("\"streaming\":true"));
         assert!(json.contains("\"availableTargets\""));
-        assert!(json.contains("\"private-cloud-compute\""));
-        assert!(json.contains("32768"));
+        assert!(json.contains("\"content-tagging\""));
     }
 
     #[test]
@@ -2117,6 +2170,12 @@ mod tests {
         };
         let se_json = serde_json::to_string(&stream_event).unwrap();
         assert!(se_json.contains("\"type\":\"toolCall\""));
+        assert!(se_json.contains("\"toolCall\":{"));
+
+        let decoded: LlmStreamEvent = serde_json::from_str(&se_json).unwrap();
+        assert!(
+            matches!(decoded, LlmStreamEvent::ToolCall { tool_call } if tool_call.id == "call_123")
+        );
     }
 
     #[test]
