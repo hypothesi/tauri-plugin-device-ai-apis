@@ -15,22 +15,16 @@ import Volume2 from "@lucide/svelte/icons/volume-2";
 import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
 
 /**
- * Every key of the plugin's `Capabilities` object, grouped by the tab that demonstrates it.
+ * Every key of the plugin's `Capabilities` object, grouped by the tab that demonstrates it,
+ * in the order of the navigation.
  */
 export const features = Object.freeze([
    {
-      key: "speechRecognition",
-      label: "Speech recognition",
-      api: "speech.recognize",
-      tab: "speech",
-      icon: Mic,
-   },
-   {
-      key: "speechSynthesis",
-      label: "Speech synthesis",
-      api: "speech.synthesize",
-      tab: "speech",
-      icon: Volume2,
+      key: "languageModel",
+      label: "Language model",
+      api: "llm.generate",
+      tab: "llm",
+      icon: Sparkles,
    },
    {
       key: "textRecognition",
@@ -75,21 +69,28 @@ export const features = Object.freeze([
       icon: ArrowLeftRight,
    },
    {
-      key: "languageModel",
-      label: "Language model",
-      api: "llm.generate",
-      tab: "llm",
-      icon: Sparkles,
+      key: "speechRecognition",
+      label: "Speech recognition",
+      api: "speech.recognize",
+      tab: "speech",
+      icon: Mic,
+   },
+   {
+      key: "speechSynthesis",
+      label: "Speech synthesis",
+      api: "speech.synthesize",
+      tab: "speech",
+      icon: Volume2,
    },
 ]);
 
 /** `area` selects the hue in styles/_tokens.scss. */
 export const navItems = Object.freeze([
    { id: "capabilities", label: "Capabilities", icon: LayoutGrid, area: "neutral" },
-   { id: "speech", label: "Speech", icon: AudioLines, area: "speech" },
+   { id: "llm", label: "Language model", icon: Cpu, area: "llm" },
    { id: "vision", label: "Vision", icon: ScanEye, area: "vision" },
    { id: "text", label: "Text", icon: Languages, area: "text" },
-   { id: "llm", label: "Language model", icon: Cpu, area: "llm" },
+   { id: "speech", label: "Speech", icon: AudioLines, area: "speech" },
    { id: "tests", label: "Tests", icon: FlaskConical, area: "neutral" },
    { id: "activity", label: "Activity", icon: ScrollText, area: "neutral" },
 ]);

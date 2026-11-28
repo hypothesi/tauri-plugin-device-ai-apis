@@ -28,10 +28,10 @@ const DEFAULT_BRIDGE_URL = "ws://127.0.0.1:9223",
 
 const TABS = Object.freeze([
    "capabilities",
-   "speech",
+   "llm",
    "vision",
    "text",
-   "llm",
+   "speech",
    "tests",
    "activity",
 ]);
