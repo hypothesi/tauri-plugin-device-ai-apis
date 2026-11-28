@@ -148,20 +148,30 @@ fn recognize_file() -> device_ai::Result<()> {
 ```
 
 Streaming recognition works on macOS. `start_recognition` listens to the microphone and
-calls your callback on a background thread with each transcript. `stop_recognition`
-returns the final result.
+calls your callback on a background thread with each transcript. A session ends by itself
+on silence, after 8 s without speech, on an error, or 30 s after it started (even with
+`continuous`). Its last event, and only that one, has `session_ended` set; when no
+transcript is left to send it has empty `text`. `stop_recognition` stops a running session
+and returns its result or error, and also returns how a session that already ended finished.
 
 ```rust
 use device_ai::{DeviceAi, RecognitionOptions};
+use std::sync::mpsc;
 
 fn stream() -> device_ai::Result<()> {
     let ai = DeviceAi::new();
+    let (ended, session_over) = mpsc::channel();
     let session_id = ai.speech().start_recognition(
         RecognitionOptions::new().interim_results(true),
-        |event| println!("{} (final: {})", event.text, event.is_final),
+        move |event| {
+            println!("{} (final: {})", event.text, event.is_final);
+            if event.session_ended {
+                let _ = ended.send(());
+            }
+        },
     )?;
 
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    let _ = session_over.recv_timeout(std::time::Duration::from_secs(5));
     let result = ai.speech().stop_recognition(session_id)?;
 
     println!("{}", result.text);

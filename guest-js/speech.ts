@@ -64,19 +64,34 @@ export async function onSpeechTranscript(listener: SpeechTranscriptListener): Pr
  *
  * The session ID is unknown until `start` resolves, but events can arrive before that, so
  * events are held until the ID is known and then replayed for the matching session only.
+ * The listener is removed after the session's last event, so a session that ends by itself
+ * does not keep it when the app never calls `stopRecognition`.
  */
 async function startNativeSession(
    start: () => Promise<string>,
    onTranscript: SpeechTranscriptListener,
 ): Promise<string> {
    const early: SpeechTranscriptEvent[] = [];
-   let startedID: string | undefined;
+   let startedID: string | undefined,
+      hasEnded = false;
+
+   const deliver = (event: SpeechTranscriptEvent): void => {
+      if (hasEnded) {
+         return;
+      }
+      onTranscript(event);
+      if (event.sessionEnded) {
+         hasEnded = true;
+         activeUnlisteners.delete(event.sessionId);
+         unlisten();
+      }
+   };
 
    const unlisten = await onSpeechTranscript((event) => {
       if (startedID === undefined) {
          early.push(event);
       } else if (event.sessionId === startedID) {
-         onTranscript(event);
+         deliver(event);
       }
    });
 
@@ -85,7 +100,7 @@ async function startNativeSession(
 
       startedID = sessionId;
       activeUnlisteners.set(sessionId, unlisten);
-      early.filter((event) => event.sessionId === sessionId).forEach(onTranscript);
+      early.filter((event) => event.sessionId === sessionId).forEach(deliver);
       return sessionId;
    } catch (error) {
       unlisten();
@@ -132,8 +147,12 @@ export async function recognize(options?: RecognitionOptions): Promise<Recogniti
  * Uses native APIs when running in Tauri, falls back to Web Speech API
  * when running in a browser.
  *
+ * The session can end by itself, for example when nobody speaks. Its last event has
+ * `sessionEnded: true`; call {@link stopRecognition} then to collect the result or error.
+ *
  * @param options Recognition options.
- * @param onTranscript Called with the transcript events of this session only.
+ * @param onTranscript Called with the transcript events of this session only, ending with
+ * the one event that has `sessionEnded: true`.
  * @returns The session ID.
  */
 export async function startRecognition(
@@ -153,10 +172,12 @@ export async function startRecognition(
 }
 
 /**
- * Stop a streaming speech recognition session.
+ * Stop a streaming speech recognition session, or collect the outcome of one that has
+ * already ended by itself.
  *
  * @param sessionId The session ID returned by startRecognition.
- * @returns The final recognition result.
+ * @returns The final recognition result. Rejects with the session's error, such as
+ * `NO_SPEECH_DETECTED`, when it ended with one.
  */
 export async function stopRecognition(sessionId: string): Promise<RecognitionResult> {
    const unlisten = activeUnlisteners.get(sessionId);

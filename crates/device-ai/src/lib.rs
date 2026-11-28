@@ -283,24 +283,37 @@ impl Speech<'_> {
    /// source returns [`Error::InvalidArgument`].
    ///
    /// The session follows the microphone rules of [`recognize`](Self::recognize),
-   /// including `continuous`, and ends by itself on silence, no speech, or an error. When
-   /// it ends with an error, `on_transcript` receives an empty final transcript, and
-   /// [`stop_recognition`](Self::stop_recognition) returns the error. Implemented on macOS
-   /// only; other targets return [`Error::FeatureNotAvailable`].
+   /// including `continuous`, and ends by itself on silence, no speech, or an error. A
+   /// session also ends 30 s after it started, continuous or not, keeping the text heard so
+   /// far. It ends as well on [`stop_recognition`](Self::stop_recognition). Exactly one event,
+   /// the last, has [`session_ended`](SpeechTranscriptEvent::session_ended) set, after the
+   /// microphone is released; it carries the final transcript that ended the session, or
+   /// empty `text` when there is none left to send. `is_final` alone does not mean the
+   /// session ended, because a continuous session sends a final transcript per utterance.
+   /// The outcome, a result or an error, stays available from
+   /// [`stop_recognition`](Self::stop_recognition). If starting fails, no event is sent.
+   /// Implemented on macOS only; other targets return [`Error::FeatureNotAvailable`].
    ///
    /// # Example
    ///
    /// ```no_run
    /// use device_ai::{DeviceAi, RecognitionOptions};
+   /// use std::sync::mpsc;
    ///
    /// fn main() -> device_ai::Result<()> {
    ///     let ai = DeviceAi::new();
+   ///     let (ended, session_over) = mpsc::channel();
    ///     let session_id = ai.speech().start_recognition(
    ///         RecognitionOptions::new().interim_results(true),
-   ///         |event| println!("{} (final: {})", event.text, event.is_final),
+   ///         move |event| {
+   ///             println!("{} (final: {})", event.text, event.is_final);
+   ///             if event.session_ended {
+   ///                 let _ = ended.send(());
+   ///             }
+   ///         },
    ///     )?;
    ///
-   ///     std::thread::sleep(std::time::Duration::from_secs(5));
+   ///     let _ = session_over.recv_timeout(std::time::Duration::from_secs(5));
    ///     let result = ai.speech().stop_recognition(session_id)?;
    ///     println!("recognized: {}", result.text);
    ///     Ok(())

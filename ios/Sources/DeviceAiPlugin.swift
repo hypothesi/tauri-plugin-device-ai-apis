@@ -361,6 +361,7 @@ struct SpeechTranscriptEvent: Encodable {
     let confidence: Float?
     let isFinal: Bool
     let alternatives: [RecognitionAlternative]
+    let sessionEnded: Bool
 }
 
 struct Voice: Encodable {
@@ -758,13 +759,18 @@ private final class MicrophoneCapture {
 /// Every method runs on the main queue, which is also where `SFSpeechRecognizer` delivers
 /// task callbacks. Each utterance gets its own request and token, so a callback from an
 /// earlier task can never settle or tear down a later one. A continuous recognition starts
-/// a new utterance after each final result and ends after `noSpeechLimit` without speech.
+/// a new utterance after each final result and ends after `noSpeechLimit` without speech
+/// or at `hardCap`.
+///
+/// `onTranscript` receives `sessionEnded: true` exactly once, on the last transcript: the
+/// final of the last utterance, or an empty final when the session ends with nothing new
+/// recognized. Nothing is sent after it.
 private final class LiveRecognition {
     let id: String
 
     private let recognizer: SFSpeechRecognizer
     private let continuous: Bool
-    private let onTranscript: (RecognitionResult) -> Void
+    private let onTranscript: (RecognitionResult, Bool) -> Void
     private let onFinish: (Result<RecognitionResult, PluginError>) -> Void
     private let sink = AudioBufferSink()
     private var capture: MicrophoneCapture?
@@ -772,6 +778,7 @@ private final class LiveRecognition {
     private var task: SFSpeechRecognitionTask?
     private var timer: Timer?
     private var utteranceToken = 0
+    private var sessionStartedAt = Date()
     private var utteranceStartedAt = Date()
     private var lastChangeAt: Date?
     private var endAudioSentAt: Date?
@@ -779,12 +786,13 @@ private final class LiveRecognition {
     private var finals: [RecognitionResult] = []
     private var isStopping = false
     private var isFinished = false
+    private var sentLastTranscript = false
 
     init(
         id: String,
         recognizer: SFSpeechRecognizer,
         continuous: Bool,
-        onTranscript: @escaping (RecognitionResult) -> Void,
+        onTranscript: @escaping (RecognitionResult, Bool) -> Void,
         onFinish: @escaping (Result<RecognitionResult, PluginError>) -> Void
     ) {
         self.id = id
@@ -797,6 +805,7 @@ private final class LiveRecognition {
     func start() throws {
         recognizer.queue = .main
         capture = try MicrophoneCapture(sink: sink)
+        sessionStartedAt = Date()
         beginUtterance()
         timer = Timer.scheduledTimer(withTimeInterval: SpeechLiveConstants.tick, repeats: true) { [weak self] _ in
             self?.tick()
@@ -850,7 +859,7 @@ private final class LiveRecognition {
                 completeUtterance(current)
                 return
             }
-            onTranscript(current)
+            emit(current, sessionEnded: false)
         }
 
         if let error = error {
@@ -862,12 +871,14 @@ private final class LiveRecognition {
         let final = result.finalized()
         task = nil
 
+        let endsSession = !continuous || isStopping
+
         if final.hasText {
             finals.append(final)
-            onTranscript(final)
+            emit(final, sessionEnded: endsSession)
         }
 
-        if continuous && !isStopping {
+        if !endsSession {
             beginUtterance()
         } else if finals.isEmpty && !isStopping {
             finish(.failure(noSpeechDetected()))
@@ -880,7 +891,7 @@ private final class LiveRecognition {
         if let latest = latest, latest.hasText {
             let final = latest.finalized()
             finals.append(final)
-            onTranscript(final)
+            emit(final, sessionEnded: true)
         }
 
         if !finals.isEmpty || isStopping {
@@ -922,8 +933,10 @@ private final class LiveRecognition {
             return
         }
 
-        if elapsed >= SpeechLiveConstants.hardCap {
-            sendEndAudio(at: now)
+        // The cap applies to the whole session, so continuous speech or background noise
+        // cannot keep the microphone open.
+        if now.timeIntervalSince(sessionStartedAt) >= SpeechLiveConstants.hardCap {
+            stop()
         }
     }
 
@@ -950,9 +963,16 @@ private final class LiveRecognition {
         )
     }
 
+    private func emit(_ result: RecognitionResult, sessionEnded: Bool) {
+        guard !sentLastTranscript else { return }
+        sentLastTranscript = sessionEnded
+        onTranscript(result, sessionEnded)
+    }
+
     private func finish(_ outcome: Result<RecognitionResult, PluginError>) {
         guard !isFinished else { return }
         isFinished = true
+        emit(.empty, sessionEnded: true)
         timer?.invalidate()
         timer = nil
         task?.cancel()
@@ -965,13 +985,14 @@ private final class LiveRecognition {
     }
 }
 
-private func sendTranscript(_ result: RecognitionResult, sessionId: String, to channel: Channel) {
+private func sendTranscript(_ result: RecognitionResult, sessionEnded: Bool, sessionId: String, to channel: Channel) {
     try? channel.send(SpeechTranscriptEvent(
         sessionId: sessionId,
         text: result.text,
         confidence: result.confidence,
         isFinal: result.isFinal,
-        alternatives: result.alternatives
+        alternatives: result.alternatives,
+        sessionEnded: sessionEnded
     ))
 }
 
@@ -1885,7 +1906,7 @@ class DeviceAiPlugin: Plugin {
                 id: UUID().uuidString,
                 recognizer: recognizer,
                 continuous: continuous,
-                onTranscript: { _ in },
+                onTranscript: { _, _ in },
                 onFinish: { [weak self] outcome in
                     self?.liveRecognition = nil
                     invoke.settle(outcome)
@@ -1994,12 +2015,12 @@ class DeviceAiPlugin: Plugin {
                     id: sessionId,
                     recognizer: recognizer,
                     continuous: options?.continuous ?? false,
-                    onTranscript: { result in
+                    onTranscript: { result, sessionEnded in
                         guard result.isFinal || wantsInterimResults else { return }
-                        sendTranscript(result, sessionId: sessionId, to: channel)
+                        sendTranscript(result, sessionEnded: sessionEnded, sessionId: sessionId, to: channel)
                     },
                     onFinish: { [weak self] outcome in
-                        self?.finishStream(sessionId: sessionId, outcome: outcome, channel: channel)
+                        self?.finishStream(sessionId: sessionId, outcome: outcome)
                     }
                 )
                 self.startLiveRecognition(live, invoke: invoke) {
@@ -2009,13 +2030,10 @@ class DeviceAiPlugin: Plugin {
         }
     }
 
-    /// Ends a streaming session. A failure is delivered to the channel as an empty final
-    /// transcript; the error itself is returned by `speechRecognizeStop`.
-    private func finishStream(sessionId: String, outcome: Result<RecognitionResult, PluginError>, channel: Channel) {
+    /// Hands a streaming session's outcome to `speechRecognizeStop`. The channel has
+    /// already received the event with `sessionEnded: true`.
+    private func finishStream(sessionId: String, outcome: Result<RecognitionResult, PluginError>) {
         liveRecognition = nil
-        if case .failure = outcome {
-            sendTranscript(.empty, sessionId: sessionId, to: channel)
-        }
 
         if let waiting = pendingStreamStops.removeValue(forKey: sessionId) {
             waiting.forEach { invoke in invoke.settle(outcome) }

@@ -200,6 +200,12 @@ pub struct SpeechTranscriptEvent {
    /// Alternative transcriptions with confidence scores.
    #[serde(default)]
    pub alternatives: Vec<RecognitionAlternative>,
+   /// Whether this is the session's last event. It is `true` on exactly one event, sent
+   /// when the session ends for any reason; no event for the session follows it. When the
+   /// session ends without a transcript left to send, the event has empty `text` and
+   /// `is_final` set. The outcome stays available from `stop_recognition`.
+   #[serde(default)]
+   pub session_ended: bool,
 }
 
 /// Result of speech recognition.
@@ -1532,9 +1538,11 @@ mod tests {
             text: "Yellow world".to_string(),
             confidence: Some(0.6),
          }],
+         session_ended: false,
       };
       let json = serde_json::to_string(&event).unwrap();
       assert!(json.contains("\"sessionId\":\"test-session-123\""));
+      assert!(json.contains("\"sessionEnded\":false"));
       assert!(json.contains("\"text\":\"Hello world\""));
       assert!(json.contains("\"isFinal\":false"));
 

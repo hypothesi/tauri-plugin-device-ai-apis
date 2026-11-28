@@ -251,16 +251,28 @@ const sessionId = await speech.startRecognition(
   { language: "en-US", interimResults: true },
   (event) => {
     console.log(event.isFinal ? "final:" : "partial:", event.text);
+    if (event.sessionEnded) {
+      // The session ended by itself (or was stopped). Collect the result or error.
+      speech.stopRecognition(event.sessionId).then(
+        (result) => console.log("result:", result.text),
+        (error) => console.log("ended with:", error.code),
+      );
+    }
   },
 );
 
-// Later: stops listening and returns the final result
+// Or stop it yourself: stops listening and returns the final result
 const final = await speech.stopRecognition(sessionId);
 console.log(final.text);
 ```
 
-A session also ends by itself on silence or an error. `stopRecognition` then returns how
-it ended. To receive the events of every session, use `speech.onSpeechTranscript(listener)`,
+A session ends by itself on silence, when nobody speaks (`NO_SPEECH_DETECTED` after 8 s on
+macOS and iOS), on an error, and on macOS and iOS 30 s after it started, even with
+`continuous`. The session's last event, and only that one, has `sessionEnded: true`; when no
+transcript is left to send it has empty `text` and `isFinal: true`. `isFinal` alone does not
+mean the session is over, because a continuous session sends a final transcript per
+utterance. `stopRecognition` returns how a session ended, whether you stop it or it ended by
+itself. To receive the events of every session, use `speech.onSpeechTranscript(listener)`,
 which returns a function that removes the listener.
 
 ### Text-to-speech

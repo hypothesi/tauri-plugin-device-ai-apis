@@ -223,22 +223,27 @@ fn main() -> Result<()> {
    }
 }
 
-/// Prints transcripts as they arrive and stops on Enter, or when the speaker pauses.
+/// Prints transcripts as they arrive, listening for several utterances, until Enter is
+/// pressed or the session ends by itself (8 s without speech).
 #[cfg(feature = "speech")]
 fn speech_stream(ai: &DeviceAi) -> Result<()> {
    let (ended_sender, ended) = mpsc::channel::<()>();
    let enter_pressed = ended_sender.clone();
 
    let session_id = ai.speech().start_recognition(
-      RecognitionOptions::new().interim_results(true),
+      RecognitionOptions::new()
+         .continuous(true)
+         .interim_results(true),
       move |event| {
          if event.is_final {
             println!("\rfinal: {}", event.text);
-            // Without `continuous`, the first final transcript ends the session.
-            let _ = ended_sender.send(());
          } else {
             print!("\rpartial: {}", event.text);
             let _ = std::io::stdout().flush();
+         }
+         if event.session_ended {
+            eprintln!("Session ended.");
+            let _ = ended_sender.send(());
          }
       },
    )?;

@@ -23,8 +23,10 @@ pub const SILENCE_LIMIT: Duration = Duration::from_millis(1200);
 /// error rather than waiting the full session.
 pub const NO_SPEECH_LIMIT: Duration = Duration::from_secs(8);
 
-/// Hard cap on total session length for continuous speech → finalize with
-/// `endAudio` so the utterance so far is returned instead of lost.
+/// Hard cap on one utterance of continuous speech → finalize with `endAudio` so
+/// the utterance so far is returned instead of lost. A streaming session also
+/// ends once this long has passed since it started, which the platform shell
+/// applies (`LiveRecognition` in macos/speech.rs, iOS's `LiveRecognition`).
 pub const HARD_CAP: Duration = Duration::from_secs(30);
 
 /// Grace after `endAudio` was sent: if no final result arrives within this

@@ -81,8 +81,9 @@ pub fn speech_recognize(options: RecognitionOptions) -> Result<RecognitionResult
          LiveRecognition::start(
             recognizer,
             options.continuous,
+            false,
             Arc::new(LiveControl::default()),
-            Box::new(|_| {}),
+            Box::new(|_, _| {}),
          )?
          .run()
       }
@@ -579,7 +580,8 @@ impl LiveControl {
    }
 }
 
-type TranscriptHandler = Box<dyn FnMut(&RecognitionResult)>;
+/// Receives each transcript and whether it is the session's last event.
+type TranscriptHandler = Box<dyn FnMut(&RecognitionResult, bool)>;
 
 /// One microphone recognition, driven by the rules in `speech_live_ctrl`, with the same
 /// behavior as `LiveRecognition` in the iOS plugin.
@@ -590,6 +592,10 @@ type TranscriptHandler = Box<dyn FnMut(&RecognitionResult)>;
 struct LiveRecognition {
    recognizer: Retained<SFSpeechRecognizer>,
    continuous: bool,
+   /// Whether [`speech_live_ctrl::HARD_CAP`] also limits the whole session, so that
+   /// background noise cannot keep a continuous session listening indefinitely.
+   limits_session: bool,
+   started_at: Instant,
    on_transcript: TranscriptHandler,
    control: Arc<LiveControl>,
    sink: Arc<AudioSink>,
@@ -602,6 +608,9 @@ struct LiveRecognition {
    end_audio_sent_at: Option<Instant>,
    latest: Option<RecognitionResult>,
    finals: Vec<RecognitionResult>,
+   /// The final transcript that ends the recognition, held back so that it can be sent as
+   /// the last event.
+   ending_transcript: Option<RecognitionResult>,
    is_stopping: bool,
 }
 
@@ -609,6 +618,7 @@ impl LiveRecognition {
    fn start(
       recognizer: Retained<SFSpeechRecognizer>,
       continuous: bool,
+      limits_session: bool,
       control: Arc<LiveControl>,
       on_transcript: TranscriptHandler,
    ) -> Result<Self> {
@@ -618,6 +628,8 @@ impl LiveRecognition {
       Ok(Self {
          recognizer,
          continuous,
+         limits_session,
+         started_at: Instant::now(),
          on_transcript,
          control,
          sink,
@@ -630,14 +642,22 @@ impl LiveRecognition {
          end_audio_sent_at: None,
          latest: None,
          finals: Vec::new(),
+         ending_transcript: None,
          is_stopping: false,
       })
    }
 
-   /// Runs until the recognition ends, then releases the microphone.
+   /// Runs until the recognition ends, releases the microphone, and then sends the one
+   /// event that ends the session, whichever way it ended.
    fn run(&mut self) -> Result<RecognitionResult> {
       let outcome = self.listen();
       self.release();
+
+      let last = self
+         .ending_transcript
+         .take()
+         .unwrap_or_else(empty_final_result);
+      (self.on_transcript)(&last, true);
       outcome
    }
 
@@ -723,7 +743,7 @@ impl LiveRecognition {
             if result.is_final {
                return self.complete_utterance(result);
             }
-            (self.on_transcript)(&result);
+            (self.on_transcript)(&result, false);
             None
          }
          TaskEvent::Error { utterance, error } if utterance == self.utterance => {
@@ -739,13 +759,18 @@ impl LiveRecognition {
    ) -> Option<Result<RecognitionResult>> {
       result.is_final = true;
       self.task = None;
+      let continues = self.continuous && !self.is_stopping;
 
       if has_text(&result) {
-         (self.on_transcript)(&result);
+         if continues {
+            (self.on_transcript)(&result, false);
+         } else {
+            self.ending_transcript = Some(result.clone());
+         }
          self.finals.push(result);
       }
 
-      if self.continuous && !self.is_stopping {
+      if continues {
          self.begin_utterance();
          None
       } else if self.finals.is_empty() && !self.is_stopping {
@@ -758,7 +783,7 @@ impl LiveRecognition {
    fn fail(&mut self, error: Error) -> Result<RecognitionResult> {
       if let Some(mut latest) = self.latest.take().filter(has_text) {
          latest.is_final = true;
-         (self.on_transcript)(&latest);
+         self.ending_transcript = Some(latest.clone());
          self.finals.push(latest);
       }
 
@@ -785,6 +810,13 @@ impl LiveRecognition {
 
    fn tick(&mut self) -> Option<Result<RecognitionResult>> {
       let now = Instant::now();
+      if self.limits_session
+         && !self.is_stopping
+         && now.saturating_duration_since(self.started_at) >= speech_live_ctrl::HARD_CAP
+      {
+         return self.stop();
+      }
+
       let since_start =
          |instant: Instant| instant.saturating_duration_since(self.utterance_started_at);
       let state = LiveState {
@@ -909,7 +941,7 @@ where
       .name("device-ai-speech".to_string())
       .spawn(move || {
          let interim_results = options.interim_results;
-         let on_result = move |result: &RecognitionResult| {
+         let on_result = move |result: &RecognitionResult, session_ended: bool| {
             if result.is_final || interim_results {
                on_transcript(SpeechTranscriptEvent {
                   session_id: thread_session_id.clone(),
@@ -917,6 +949,7 @@ where
                   confidence: result.confidence,
                   is_final: result.is_final,
                   alternatives: result.alternatives.clone(),
+                  session_ended,
                });
             }
          };
@@ -927,6 +960,7 @@ where
             let live = LiveRecognition::start(
                recognizer,
                options.continuous,
+               true,
                thread_control,
                Box::new(on_result),
             )?;
@@ -941,13 +975,7 @@ where
          };
          let _ = started_sender.send(Ok(()));
 
-         let result = live.run();
-         // A failure ends the transcript stream with an empty final transcript, like
-         // iOS. The error itself is returned by `stop`.
-         if result.is_err() {
-            (live.on_transcript)(&empty_final_result());
-         }
-         let _ = outcome_sender.send(result);
+         let _ = outcome_sender.send(live.run());
       })?;
 
    started

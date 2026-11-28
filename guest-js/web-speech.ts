@@ -63,7 +63,7 @@ interface WebSession {
    recognition: SpeechRecognition;
    latest: RecognitionResult | undefined;
    failure: DeviceAiError | undefined;
-   ended: boolean;
+   isEnded: boolean;
    onEnded: (() => void) | undefined;
 }
 
@@ -225,7 +225,7 @@ export function webStartRecognition(
       recognition,
       latest: undefined,
       failure: undefined,
-      ended: false,
+      isEnded: false,
       onEnded: undefined,
    };
 
@@ -236,9 +236,9 @@ export function webStartRecognition(
 
    recognition.onresult = (event: SpeechRecognitionEvent) => {
       const result = toRecognitionResult(event.results);
-      if (result) {
+      if (result && !session.isEnded) {
          session.latest = result;
-         onTranscript?.({ sessionId, ...result });
+         onTranscript?.({ sessionId, ...result, sessionEnded: false });
       }
    };
 
@@ -246,8 +246,11 @@ export function webStartRecognition(
       session.failure = toRecognitionError(event.error);
    };
 
+   // The recogniser fires `onend` once, after an error too, whether it stopped by itself
+   // or was stopped, so that is where the session's last event is sent.
    recognition.onend = () => {
-      session.ended = true;
+      session.isEnded = true;
+      onTranscript?.({ sessionId, text: "", isFinal: true, alternatives: [], sessionEnded: true });
       session.onEnded?.();
    };
 
@@ -279,7 +282,7 @@ export async function webStopRecognition(sessionId: string): Promise<Recognition
 
    activeSessions.delete(sessionId);
 
-   if (!session.ended) {
+   if (!session.isEnded) {
       // A recogniser that already ended never fires onend again, so only wait for a live one.
       await new Promise<void>((resolve, reject) => {
          session.onEnded = resolve;

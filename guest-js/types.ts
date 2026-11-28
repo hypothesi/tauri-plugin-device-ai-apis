@@ -57,7 +57,9 @@ export interface RecognitionOptions {
    language?: string;
    /**
     * Hint to keep recognizing after the first result. Honored by the browser fallback and
-    * as a hint on some native backends. A backend may ignore it.
+    * as a hint on some native backends. A backend may ignore it. On macOS and iOS a
+    * continuous live session ends when an utterance hears no speech, and in any case 30 s
+    * after it started.
     */
    continuous?: boolean;
    /**
@@ -106,6 +108,15 @@ export interface SpeechTranscriptEvent {
    isFinal: boolean;
    /** Alternative transcriptions with their confidence scores. */
    alternatives?: RecognitionAlternative[];
+   /**
+    * Whether this is the session's last event. It is `true` on exactly one event, sent when
+    * the session ends for any reason (no speech, silence, the time limit, an error, or
+    * `stopRecognition`), and no event for the session follows it. `isFinal` alone does not
+    * mean the session ended: a continuous session sends a final transcript per utterance.
+    * When no transcript is left to send, the event has empty `text` and `isFinal: true`. Call
+    * `stopRecognition` to collect the session's result or error.
+    */
+   sessionEnded: boolean;
 }
 
 export type SpeechTranscriptListener = (event: SpeechTranscriptEvent) => void;

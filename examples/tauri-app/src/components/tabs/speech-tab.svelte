@@ -43,6 +43,8 @@
       id: null,
       transcript: '',
       isFinal: false,
+      // The session's last event can arrive before `startRecognition` resolves.
+      hasEnded: false,
       /** @type {import('../../lib/errors.js').DescribedError | null} */
       error: null,
    });
@@ -103,8 +105,16 @@
          return;
       }
 
-      session.transcript = event.text;
-      session.isFinal = event.isFinal;
+      if (event.text) {
+         session.transcript = event.text;
+         session.isFinal = event.isFinal;
+      }
+
+      if (event.sessionEnded) {
+         session.hasEnded = true;
+         log(`speech.startRecognition(): session ${event.sessionId} ended by itself`, 'info');
+         collectSession();
+      }
    }
 
    async function startSession() {
@@ -118,6 +128,7 @@
       session.error = null;
       session.transcript = '';
       session.isFinal = false;
+      session.hasEnded = false;
       lastSource = 'session';
       stopSession.reset();
       endListeningTask = beginTask('speech.startRecognition() - microphone open');
@@ -129,7 +140,11 @@
          );
          session.phase = 'listening';
          log(`speech.startRecognition(): session ${session.id} started`, 'success');
-         announce('Listening. Live transcript updates below.');
+         if (session.hasEnded) {
+            collectSession();
+         } else {
+            announce('Listening. Live transcript updates below.');
+         }
       } catch (error) {
          session.error = describeError(error);
          session.phase = 'idle';
@@ -139,7 +154,12 @@
       }
    }
 
-   async function stopSessionAndCollect() {
+   /**
+    * Stops the session, or collects the outcome of one that ended by itself. Only the first
+    * call does anything, so the Stop button and the session's last event cannot both
+    * collect it.
+    */
+   async function collectSession() {
       if (session.phase !== 'listening' || !session.id) {
          return;
       }
@@ -231,7 +251,7 @@
                pendingLabel='Stopping'
                isPending={session.phase === 'stopping'}
                data-action='stop-session'
-               onclick={stopSessionAndCollect}
+               onclick={collectSession}
             />
          {:else}
             <Button

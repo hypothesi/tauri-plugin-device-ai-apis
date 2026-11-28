@@ -41,6 +41,9 @@
 * Runtime capabilities on iOS and Android: `getCapabilities()` checks the device instead of
   returning fixed values.
 * iOS: live speech transcripts over a channel, and incremental (streaming) LLM output.
+* Transcript events have `sessionEnded` (Rust `session_ended`), `true` on exactly one event per
+  live session, the last, so an app can tell when a session ended by itself. A live session
+  also ends 30 s after it started, continuous or not, keeping the text heard so far.
 * The `useCase` option (`general`, `contentTagging`) and the `content-tagging` model target.
 * Native `GenerationSchema` for structured LLM output on Apple FoundationModels.
 * LLM tools `identify_language`, `current_datetime`, `read_clipboard`, and `device_info`, added

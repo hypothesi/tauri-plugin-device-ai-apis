@@ -36,8 +36,11 @@ This directory contains the Swift side of the Tauri mobile plugin. The root
   `speechRecognize` also accepts an audio file, base64 audio, or bytes
 * Streaming speech recognition sends transcripts to the `onTranscript` channel. Partial
   transcripts are sent only when `interimResults` is true. A session ends by itself after
-  silence, using the limits in `crates/device-ai/src/speech_live_ctrl.rs`. With
-  `continuous`, it keeps listening for further utterances until no speech is heard
+  silence, at the 30-second cap, or on an error, using the limits in
+  `crates/device-ai/src/speech_live_ctrl.rs`. With `continuous`, it keeps listening for
+  further utterances until no speech is heard. The last event of every session has
+  `sessionEnded: true` (with empty `text` when nothing new was recognized), and
+  `speechRecognizeStop` returns the session's result or error
 * `llmGenerateStream` and `llmSessionSendStream` send `LlmStreamEvent` objects to the
   `onEvent` channel. The model does not accept images; only the `ocr` and `barcode` tools
   read them. An unknown model target or tool type is rejected with `INVALID_ARGUMENTS`.
