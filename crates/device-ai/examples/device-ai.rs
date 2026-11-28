@@ -1,9 +1,11 @@
-use std::{env, process};
+use std::io::{BufRead, Write};
+use std::sync::mpsc;
+use std::{env, process, thread};
 
 use device_ai::{
-    BarcodeOptions, ClassificationOptions, DeviceAi, ImageSource, LlmGenerateOptions,
-    LlmRewriteOptions, LlmRewriteTone, LlmSessionOptions, LlmStreamEvent, LlmSummarizeOptions,
-    OcrOptions, RecognitionOptions, Result, SynthesisOptions,
+    BarcodeFormat, BarcodeOptions, ClassificationOptions, DeviceAi, FaceOptions, ImageSource,
+    LlmGenerateOptions, LlmRewriteOptions, LlmRewriteTone, LlmSessionOptions, LlmStreamEvent,
+    LlmSummarizeOptions, OcrOptions, RecognitionOptions, Result, SynthesisOptions,
 };
 use serde::Serialize;
 
@@ -28,21 +30,24 @@ fn main() -> Result<()> {
 
             print_json(&ai.speech().recognize(options)?)
         }
-        "speech-stream" => {
-            let result = ai.speech().start_recognition(RecognitionOptions::new());
-
-            match result {
-                Ok(session_id) => println!("Started unexpected streaming session: {session_id}"),
-                Err(error) => eprintln!("{error}"),
-            }
-
-            Ok(())
-        }
+        "speech-stream" => speech_stream(&ai),
         "speech-voices" => print_json(&ai.speech().voices()?),
         "speech-speak" => {
-            let text = require_remaining(args);
+            let mut options = SynthesisOptions::new();
+            let mut words = Vec::new();
 
-            ai.speech().speak(&text, SynthesisOptions::new())?;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--rate" => options.rate = Some(require_number(args.next())),
+                    "--pitch" => options.pitch = Some(require_number(args.next())),
+                    "--volume" => options.volume = Some(require_number(args.next())),
+                    "--voice" => options.voice = Some(require_one(args.next(), SPEAK_USAGE)),
+                    _ => words.push(arg),
+                }
+            }
+
+            ai.speech()
+                .speak(&require_remaining(words.into_iter()), options)?;
             println!("Speech synthesis completed.");
             Ok(())
         }
@@ -54,21 +59,33 @@ fn main() -> Result<()> {
             )
         }
         "vision-barcodes" => {
-            let path = require_next(&mut args, "vision-barcodes <image-path>");
-            print_json(
-                &ai.vision()
-                    .detect_barcodes(ImageSource::from_path(path), BarcodeOptions::new())?,
-            )
+            let path = require_next(&mut args, BARCODES_USAGE);
+            let formats = args.map(|name| {
+                serde_json::from_value::<BarcodeFormat>(serde_json::Value::String(name))
+                    .unwrap_or_else(|_| usage_error(BARCODES_USAGE))
+            });
+
+            print_json(&ai.vision().detect_barcodes(
+                ImageSource::from_path(path),
+                BarcodeOptions::new().with_formats(formats),
+            )?)
         }
         "vision-faces" => {
-            let path = require_next(&mut args, "vision-faces <image-path>");
+            let mut options = FaceOptions::new();
+            let mut path = None;
+
+            for arg in args {
+                match arg.as_str() {
+                    "--landmarks" => options = options.detect_landmarks(true),
+                    "--attributes" => options = options.classify_attributes(true),
+                    _ => path = Some(arg),
+                }
+            }
+
+            let path = require_one(path, FACES_USAGE);
             print_json(
-                &ai.vision().detect_faces(
-                    ImageSource::from_path(path),
-                    device_ai::FaceOptions::new()
-                        .detect_landmarks(true)
-                        .classify_attributes(true),
-                )?,
+                &ai.vision()
+                    .detect_faces(ImageSource::from_path(path), options)?,
             )
         }
         "vision-classify" => {
@@ -165,6 +182,35 @@ fn main() -> Result<()> {
     }
 }
 
+/// Prints transcripts as they arrive and stops on Enter, or when the speaker pauses.
+fn speech_stream(ai: &DeviceAi) -> Result<()> {
+    let (ended_sender, ended) = mpsc::channel::<()>();
+    let enter_pressed = ended_sender.clone();
+
+    let session_id = ai.speech().start_recognition_with(
+        RecognitionOptions::new().interim_results(true),
+        move |event| {
+            if event.is_final {
+                println!("\rfinal: {}", event.text);
+                // Without `continuous`, the first final transcript ends the session.
+                let _ = ended_sender.send(());
+            } else {
+                print!("\rpartial: {}", event.text);
+                let _ = std::io::stdout().flush();
+            }
+        },
+    )?;
+
+    eprintln!("Listening. Speak, or press Enter to stop.");
+    thread::spawn(move || {
+        let _ = std::io::stdin().lock().lines().next();
+        let _ = enter_pressed.send(());
+    });
+    let _ = ended.recv();
+
+    print_json(&ai.speech().stop_recognition(session_id)?)
+}
+
 fn collect_remaining(args: impl Iterator<Item = String>) -> String {
     args.collect::<Vec<_>>().join(" ")
 }
@@ -219,14 +265,24 @@ fn require_next(args: &mut impl Iterator<Item = String>, usage: &str) -> String 
 }
 
 fn require_one(value: Option<String>, usage: &str) -> String {
-    match value {
-        Some(value) => value,
-        None => {
-            eprintln!("Usage: cargo run -p device-ai --example device-ai -- {usage}");
-            process::exit(1);
-        }
-    }
+    value.unwrap_or_else(|| usage_error(usage))
 }
+
+fn require_number(value: Option<String>) -> f32 {
+    require_one(value, SPEAK_USAGE)
+        .parse()
+        .unwrap_or_else(|_| usage_error(SPEAK_USAGE))
+}
+
+fn usage_error(usage: &str) -> ! {
+    eprintln!("Usage: cargo run -p device-ai --example device-ai -- {usage}");
+    process::exit(1);
+}
+
+const SPEAK_USAGE: &str =
+    "speech-speak [--rate <x>] [--pitch <x>] [--volume <x>] [--voice <id>] <text>";
+const BARCODES_USAGE: &str = "vision-barcodes <image-path> [format...]";
+const FACES_USAGE: &str = "vision-faces [--landmarks] [--attributes] <image-path>";
 
 fn print_usage() {
     println!(
@@ -235,10 +291,10 @@ fn print_usage() {
   cargo run -p device-ai --example device-ai -- speech-recognize [audio-path]
   cargo run -p device-ai --example device-ai -- speech-stream
   cargo run -p device-ai --example device-ai -- speech-voices
-  cargo run -p device-ai --example device-ai -- speech-speak <text>
+  cargo run -p device-ai --example device-ai -- speech-speak [--rate <x>] [--pitch <x>] [--volume <x>] [--voice <id>] <text>
   cargo run -p device-ai --example device-ai -- vision-ocr <image-path>
-  cargo run -p device-ai --example device-ai -- vision-barcodes <image-path>
-  cargo run -p device-ai --example device-ai -- vision-faces <image-path>
+  cargo run -p device-ai --example device-ai -- vision-barcodes <image-path> [format...]
+  cargo run -p device-ai --example device-ai -- vision-faces [--landmarks] [--attributes] <image-path>
   cargo run -p device-ai --example device-ai -- vision-classify <image-path>
   cargo run -p device-ai --example device-ai -- text-language <text>
   cargo run -p device-ai --example device-ai -- text-translate <from> <to> <text>

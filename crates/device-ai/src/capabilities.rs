@@ -13,30 +13,31 @@ use crate::models::FeatureStatus;
 /// which AI features are available.
 #[cfg(target_os = "macos")]
 pub fn get_platform_capabilities() -> Capabilities {
-    let language_model = if crate::macos::llm_check_availability()
-        .is_ok_and(|availability| availability.available)
-    {
+    use crate::macos;
+
+    let language_model =
+        if macos::llm_check_availability().is_ok_and(|availability| availability.available) {
+            FeatureStatus::available_on_device(false)
+        } else {
+            FeatureStatus::unavailable()
+        };
+    // Translation goes through the Swift bridge, which build.rs only builds with the
+    // macOS 26 SDK.
+    let translation = if cfg!(has_swift_bridge) {
         FeatureStatus::available_on_device(false)
     } else {
         FeatureStatus::unavailable()
     };
 
     Capabilities {
-        speech_recognition: FeatureStatus::available_on_device(true),
-        // NSSpeechSynthesizer is fully implemented
-        speech_synthesis: FeatureStatus::available_on_device(false),
-        // VNRecognizeTextRequest is fully implemented
-        text_recognition: FeatureStatus::available_on_device(false),
-        // VNDetectBarcodesRequest is fully implemented
+        speech_recognition: macos::speech_recognition_status(),
+        speech_synthesis: macos::speech_synthesis_status(),
+        text_recognition: macos::text_recognition_status(),
         barcode_detection: FeatureStatus::available_on_device(false),
-        // VNDetectFaceRectanglesRequest is fully implemented
         face_detection: FeatureStatus::available_on_device(false),
-        // VNClassifyImageRequest is fully implemented
         image_classification: FeatureStatus::available_on_device(false),
-        // NLLanguageRecognizer is fully implemented
         language_identification: FeatureStatus::available_on_device(false),
-        // Translation is supported via Apple Translation framework
-        translation: FeatureStatus::available_on_device(false),
+        translation,
         language_model,
     }
 }

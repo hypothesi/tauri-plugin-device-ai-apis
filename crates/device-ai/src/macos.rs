@@ -1,157 +1,77 @@
-//! macOS-specific implementations using Apple frameworks.
-//!
-//! This module provides real implementations of device AI capabilities for macOS
-//! using Apple's Vision, NaturalLanguage, and AppKit frameworks via objc2 bindings.
+//! macOS backend, built on Apple's Speech, AVFoundation, Vision, Core Image and
+//! NaturalLanguage frameworks, plus a Swift bridge for translation and the language model.
 
 use crate::models::{
-    Barcode, BarcodeFormat, BarcodeOptions, BoundingBox, Classification, ClassificationOptions,
-    Face, FaceLandmarks, FaceOptions, ImageSource, LanguageAlternative, LanguageIdentification,
-    OcrOptions, Point, RecognitionLevel, SynthesisOptions, TextBlock, TextLine,
+    AudioSource, Barcode, BarcodeFormat, BarcodeOptions, BoundingBox, Classification,
+    ClassificationOptions, Face, FaceAttributes, FaceLandmarks, FaceOptions, FeatureStatus,
+    ImageSource, LanguageAlternative, LanguageIdentification, OcrOptions, Point,
+    RecognitionAlternative, RecognitionLevel, RecognitionOptions, RecognitionResult,
+    SpeechSessionId, SpeechTranscriptEvent, SynthesisOptions, TextBlock, TextLine,
     TextRecognitionResult, Translation, Voice, VoiceGender, VoiceQuality,
 };
-use crate::speech_live_ctrl::{self, LiveAction};
+use crate::speech_live_ctrl::{self, LiveAction, LiveState};
 use crate::{Error, Result};
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send, AnyThread};
-use objc2_foundation::{NSData, NSDictionary, NSError, NSNumber, NSString};
+use objc2_foundation::{
+    NSArray, NSBundle, NSData, NSDictionary, NSError, NSLocale, NSNumber, NSOperationQueue,
+    NSPoint, NSRect, NSString, NSURL,
+};
 
-// =============================================================================
-// Helper: Decode image data
-// =============================================================================
-
-/// Decode base64 image data to raw bytes
-fn decode_image_source(image: &ImageSource) -> Result<Vec<u8>> {
-    match image {
-        ImageSource::Base64(data) => {
-            // Remove data URI prefix if present
-            let base64_data = if data.contains(',') {
-                data.split(',').next_back().unwrap_or(data)
-            } else {
-                data.as_str()
-            };
-
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(base64_data)
-                .map_err(|e| Error::ImageProcessingFailed {
-                    message: format!("Failed to decode base64 image: {e}"),
-                })
-        }
-        ImageSource::Bytes(bytes) => Ok(bytes.clone()),
-        ImageSource::FilePath(path) => {
-            std::fs::read(path).map_err(|e| Error::ImageProcessingFailed {
-                message: format!("Failed to read image file: {e}"),
-            })
-        }
-    }
-}
-
-// =============================================================================
-// Helper: Extract confidence from SFTranscription segments
-// =============================================================================
-
-/// Average confidence of an `SFTranscription`'s segments.
-///
-/// Speech reports 0.0 for every segment of a partial result, which means "no score yet",
-/// so an all-zero transcription has no confidence.
-unsafe fn extract_transcription_confidence(transcription: *mut AnyObject) -> Option<f32> {
-    if transcription.is_null() {
-        return None;
-    }
-
-    let segments: *mut AnyObject = msg_send![transcription, segments];
-    if segments.is_null() {
-        return None;
-    }
-
-    let count: usize = msg_send![segments, count];
-    if count == 0 {
-        return None;
-    }
-
-    let mut total_confidence: f32 = 0.0;
-    for i in 0..count {
-        let segment: *mut AnyObject = msg_send![segments, objectAtIndex: i];
-        if !segment.is_null() {
-            let conf: f32 = msg_send![segment, confidence];
-            total_confidence += conf;
-        }
-    }
-
-    (total_confidence > 0.0).then(|| total_confidence / count as f32)
-}
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 // =============================================================================
 // Language Identification
 // =============================================================================
 
+const MAX_LANGUAGE_HYPOTHESES: usize = 5;
+
 /// Identify the language of the given text using NLLanguageRecognizer.
 pub fn text_identify_language(text: &str) -> Result<LanguageIdentification> {
     use objc2_natural_language::NLLanguageRecognizer;
 
-    // Create the language recognizer
     let recognizer = unsafe { NLLanguageRecognizer::new() };
+    unsafe { recognizer.processString(&NSString::from_str(text)) };
 
-    // Create NSString from the input text
-    let ns_text = NSString::from_str(text);
+    let language = unsafe { recognizer.dominantLanguage() }
+        .map(|language| language.to_string())
+        .ok_or_else(|| Error::TextProcessingFailed {
+            message: "Could not identify language".to_string(),
+        })?;
 
-    // Process the text
-    unsafe {
-        recognizer.processString(&ns_text);
-    }
-
-    // Get the dominant language
-    let dominant_language = unsafe { recognizer.dominantLanguage() };
-
-    let language = match dominant_language {
-        Some(lang) => lang.to_string(),
-        None => {
-            return Err(Error::TextProcessingFailed {
-                message: "Could not identify language".to_string(),
-            });
-        }
-    };
-
-    // Get hypothesis with confidence
-    let hypotheses = unsafe { recognizer.languageHypothesesWithMaximum(5) };
-
-    // Get all keys and build alternatives list
-    let all_keys = hypotheses.allKeys();
-    let mut primary_confidence = 1.0f32;
+    let hypotheses = unsafe { recognizer.languageHypothesesWithMaximum(MAX_LANGUAGE_HYPOTHESES) };
+    let mut confidence = 1.0f32;
     let mut alternatives: Vec<LanguageAlternative> = Vec::new();
 
-    for key in all_keys.iter() {
-        let lang_code = key.to_string();
-        if let Some(value) = hypotheses.objectForKey(&*key) {
-            let confidence = value.doubleValue() as f32;
-            if lang_code == language {
-                primary_confidence = confidence;
-            } else {
-                alternatives.push(LanguageAlternative {
-                    language: lang_code,
-                    confidence,
-                });
-            }
+    for key in hypotheses.allKeys().iter() {
+        let Some(value) = hypotheses.objectForKey(&key) else {
+            continue;
+        };
+        let code = key.to_string();
+        let score = value.doubleValue() as f32;
+
+        if code == language {
+            confidence = score;
+        } else {
+            alternatives.push(LanguageAlternative {
+                language: code,
+                confidence: score,
+            });
         }
     }
 
-    // Sort alternatives by confidence descending
-    alternatives.sort_by(|a, b| {
-        b.confidence
-            .partial_cmp(&a.confidence)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // Reset the recognizer for future use
-    unsafe {
-        recognizer.reset();
-    }
+    alternatives.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
 
     Ok(LanguageIdentification {
         language,
-        confidence: primary_confidence,
+        confidence,
         alternatives,
     })
 }
@@ -341,1598 +261,1701 @@ mod translation_ffi {
 // Speech Recognition
 // =============================================================================
 
-use block2::StackBlock;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
+use objc2_speech::{
+    SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionResult, SFSpeechRecognitionTask,
+    SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus, SFSpeechURLRecognitionRequest,
+    SFTranscription,
+};
 
-/// Recognize speech from the microphone (one-shot).
-pub fn speech_recognize(
-    options: crate::models::RecognitionOptions,
-) -> Result<crate::models::RecognitionResult> {
-    // Check if we're using an audio file or microphone
-    match &options.audio_source {
-        Some(crate::models::AudioSource::Base64(data)) => {
-            speech_recognize_from_file_data(decode_audio_base64(data)?, &options)
+const SPEECH_PERMISSION: &str = "speech_recognition";
+const MICROPHONE_PERMISSION: &str = "microphone";
+const SPEECH_FEATURE: &str = "speechRecognition";
+const SPEECH_USAGE_DESCRIPTION_KEY: &str = "NSSpeechRecognitionUsageDescription";
+const MICROPHONE_USAGE_DESCRIPTION_KEY: &str = "NSMicrophoneUsageDescription";
+
+/// Long enough for a person to read and answer the permission prompt. A prompt that cannot
+/// be shown (for example in a headless process) never answers.
+const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bound for one file recognition. On-device recognition runs faster than real time, so
+/// this covers several minutes of audio.
+const FILE_RECOGNITION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How often a live recognition re-evaluates the `speech_live_ctrl` rules when no result
+/// arrives.
+const LIVE_TICK: Duration = Duration::from_millis(200);
+
+/// `stop` waits for the final result for at most the final grace period, plus this margin
+/// for the session thread to notice the stop request and clean up.
+const STOP_MARGIN: Duration = Duration::from_secs(2);
+
+const MAX_RECOGNITION_ALTERNATIVES: usize = 3;
+const MICROPHONE_TAP_BUFFER_SIZE: u32 = 1024;
+
+/// Speech's error for an utterance without any recognizable speech.
+const NO_SPEECH_ERROR_DOMAIN: &str = "kAFAssistantErrorDomain";
+const NO_SPEECH_ERROR_CODE: isize = 1110;
+
+/// Recognize speech from an audio file, audio data or the microphone.
+pub fn speech_recognize(options: RecognitionOptions) -> Result<RecognitionResult> {
+    let recognizer = speech_recognizer(options.language.as_deref())?;
+
+    match options.audio_source {
+        Some(AudioSource::FilePath(path)) => {
+            // Open the file first so that a missing or unreadable file is an I/O error
+            // instead of a vague recognizer failure.
+            std::fs::File::open(&path)?;
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+            recognize_url(&recognizer, &url)
         }
-        Some(crate::models::AudioSource::Bytes(bytes)) => {
-            speech_recognize_from_file_data(bytes.clone(), &options)
-        }
-        Some(crate::models::AudioSource::FilePath(path)) => {
-            let data = std::fs::read(path).map_err(|e| Error::SpeechRecognitionFailed {
-                message: format!("Failed to read audio file: {e}"),
+        Some(AudioSource::Base64(data)) => {
+            let bytes = decode_base64(&data).ok_or_else(|| Error::InvalidArgument {
+                message: "audioSource base64 is not valid base64".to_string(),
             })?;
-            speech_recognize_from_file_data(data, &options)
+            recognize_audio_data(&recognizer, &bytes)
         }
-        Some(crate::models::AudioSource::Microphone) | None => {
-            speech_recognize_from_microphone(options)
+        Some(AudioSource::Bytes(bytes)) => recognize_audio_data(&recognizer, &bytes),
+        Some(AudioSource::Microphone) | None => {
+            authorize_speech()?;
+            authorize_microphone()?;
+            let _lease = MicrophoneLease::acquire()?;
+            LiveRecognition::start(
+                recognizer,
+                options.continuous,
+                Arc::new(LiveControl::default()),
+                Box::new(|_| {}),
+            )?
+            .run()
         }
     }
 }
 
-/// Decode base64 audio data
-fn decode_audio_base64(data: &str) -> Result<Vec<u8>> {
-    // Remove data URI prefix if present
-    let base64_data = if data.contains(',') {
-        data.split(',').next_back().unwrap_or(data)
-    } else {
-        data
+/// Whether speech recognition works for the user's language, and whether that language
+/// has an on-device model. Speech may still send audio to Apple's servers when a model
+/// exists, because requests do not set `requiresOnDeviceRecognition`.
+pub fn speech_recognition_status() -> FeatureStatus {
+    let Some(recognizer) = (unsafe { SFSpeechRecognizer::init(SFSpeechRecognizer::alloc()) })
+    else {
+        return FeatureStatus::unavailable();
     };
+    let available = unsafe { recognizer.isAvailable() };
+    let mut languages: Vec<String> = unsafe { SFSpeechRecognizer::supportedLocales() }
+        .iter()
+        .map(|locale| bcp47(&locale.localeIdentifier().to_string()))
+        .collect();
+    languages.sort();
 
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(base64_data)
-        .map_err(|e| Error::SpeechRecognitionFailed {
-            message: format!("Failed to decode base64 audio: {e}"),
-        })
+    FeatureStatus {
+        available,
+        on_device: available && unsafe { recognizer.supportsOnDeviceRecognition() },
+        requires_permission: true,
+        supported_languages: Some(languages),
+    }
 }
 
-unsafe fn create_available_speech_recognizer(
-    options: &crate::models::RecognitionOptions,
-) -> Result<*mut AnyObject> {
-    let locale_str = options.language.as_deref().unwrap_or("en-US");
-    let locale_ns = NSString::from_str(locale_str);
+/// Apple locale identifiers use an underscore (`en_US`); the API uses BCP-47 (`en-US`).
+fn bcp47(identifier: &str) -> String {
+    identifier.replace('_', "-")
+}
 
-    let locale: *mut AnyObject = msg_send![class!(NSLocale), alloc];
-    let locale: *mut AnyObject = msg_send![locale, initWithLocaleIdentifier: &*locale_ns];
+/// Strips a `data:...;base64,` prefix when present.
+fn decode_base64(data: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
 
-    let recognizer: *mut AnyObject = msg_send![class!(SFSpeechRecognizer), alloc];
-    let recognizer: *mut AnyObject = msg_send![recognizer, initWithLocale: locale];
+    let encoded = data.split_once(',').map_or(data, |(_, encoded)| encoded);
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+}
 
-    if recognizer.is_null() {
-        return Err(Error::SpeechRecognitionFailed {
-            message: "Failed to create speech recognizer".to_string(),
+/// Creates a recognizer whose result handlers run on its own serial queue. The default
+/// queue is the main queue, which never runs when the caller blocks the main thread or the
+/// process has no main run loop (a command-line tool, for example).
+fn speech_recognizer(language: Option<&str>) -> Result<Retained<SFSpeechRecognizer>> {
+    let recognizer = match language {
+        Some(language) => unsafe {
+            let locale = NSLocale::initWithLocaleIdentifier(
+                NSLocale::alloc(),
+                &NSString::from_str(language),
+            );
+            SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale)
+        },
+        None => unsafe { SFSpeechRecognizer::init(SFSpeechRecognizer::alloc()) },
+    };
+    let recognizer = recognizer.ok_or_else(|| Error::LanguageNotSupported {
+        language: language
+            .map(str::to_string)
+            .unwrap_or_else(|| bcp47(&NSLocale::currentLocale().localeIdentifier().to_string())),
+    })?;
+
+    if !unsafe { recognizer.isAvailable() } {
+        return Err(Error::FeatureNotAvailable {
+            feature: SPEECH_FEATURE.to_string(),
         });
     }
 
-    let is_available: bool = msg_send![recognizer, isAvailable];
-    if !is_available {
-        return Err(Error::SpeechRecognitionFailed {
-            message: "Speech recognizer not available".to_string(),
-        });
-    }
-
-    // 0 = notDetermined, 1 = denied, 2 = restricted, 3 = authorized.
-    let auth_status: isize = msg_send![class!(SFSpeechRecognizer), authorizationStatus];
-    if auth_status == 1 || auth_status == 2 {
-        return Err(Error::PermissionDenied {
-            permission: "speech_recognition".to_string(),
-        });
-    }
-    if auth_status == 0 {
-        request_speech_authorization()?;
-    }
+    let queue = NSOperationQueue::new();
+    queue.setMaxConcurrentOperationCount(1);
+    unsafe { recognizer.setQueue(&queue) };
 
     Ok(recognizer)
 }
 
-/// Prompts the user for speech-recognition permission when the status is
-/// `notDetermined` and waits (bounded) for the answer.
-///
-/// The authorization handler runs on an arbitrary queue; its result is
-/// relayed through a condvar. If the prompt never resolves (e.g. headless
-/// launch), the bounded wait turns into an honest permission error instead
-/// of a hang.
-unsafe fn request_speech_authorization() -> Result<()> {
-    const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Waits for a permission prompt's answer. `None` means it was not answered in time.
+fn wait_for_answer<T: Send + 'static>(ask: impl FnOnce(mpsc::Sender<T>)) -> Option<T> {
+    let (sender, receiver) = mpsc::channel();
+    ask(sender);
+    receiver.recv_timeout(AUTHORIZATION_TIMEOUT).ok()
+}
 
-    let status_data = Arc::new((Mutex::new(None::<isize>), Condvar::new()));
-    let status_clone = status_data.clone();
+fn permission_denied(permission: &str) -> Error {
+    Error::PermissionDenied {
+        permission: permission.to_string(),
+    }
+}
 
-    let block = StackBlock::new(move |status: isize| {
-        let (lock, cvar) = &*status_clone;
-        let mut data = lock.lock().unwrap_or_else(|e| e.into_inner());
-        *data = Some(status);
-        cvar.notify_one();
-    });
-    let block = block.copy();
+fn permission_required(permission: &str) -> Error {
+    Error::PermissionRequired {
+        permission: permission.to_string(),
+    }
+}
 
-    let _: () = msg_send![class!(SFSpeechRecognizer), requestAuthorization: &*block];
+/// Whether the app's Info.plist explains why it asks for a permission. Without the
+/// explanation, macOS terminates the process when it asks.
+fn can_ask_for(usage_description_key: &str) -> bool {
+    NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(&NSString::from_str(usage_description_key))
+        .is_some()
+}
 
-    let (lock, cvar) = &*status_data;
-    let data = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let (data, timeout) = cvar
-        .wait_timeout(data, AUTH_TIMEOUT)
-        .unwrap_or_else(|e| e.into_inner());
+/// Asks for speech recognition permission when the user has not decided yet.
+fn authorize_speech() -> Result<()> {
+    let mut status = unsafe { SFSpeechRecognizer::authorizationStatus() };
 
-    if timeout.timed_out() {
-        return Err(Error::PermissionDenied {
-            permission: "speech_recognition (authorization prompt timed out)".to_string(),
-        });
+    if status == SFSpeechRecognizerAuthorizationStatus::NotDetermined {
+        if !can_ask_for(SPEECH_USAGE_DESCRIPTION_KEY) {
+            return Err(permission_required(SPEECH_PERMISSION));
+        }
+        status = wait_for_answer(|sender| {
+            let handler = RcBlock::new(move |answer: SFSpeechRecognizerAuthorizationStatus| {
+                let _ = sender.send(answer);
+            });
+            unsafe { SFSpeechRecognizer::requestAuthorization(&handler) };
+        })
+        .ok_or_else(|| permission_required(SPEECH_PERMISSION))?;
     }
 
-    // 3 = authorized; anything else after a prompt is a denial of some form.
-    // `data` derefs to `Option<isize>` (None = spurious wakeup before the
-    // handler ran — treat as denied).
-    if *data == Some(3) {
-        Ok(())
+    match status {
+        SFSpeechRecognizerAuthorizationStatus::Authorized => Ok(()),
+        SFSpeechRecognizerAuthorizationStatus::NotDetermined => {
+            Err(permission_required(SPEECH_PERMISSION))
+        }
+        _ => Err(permission_denied(SPEECH_PERMISSION)),
+    }
+}
+
+/// Asks for microphone access when the user has not decided yet.
+fn authorize_microphone() -> Result<()> {
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return Err(Error::FeatureNotAvailable {
+            feature: MICROPHONE_PERMISSION.to_string(),
+        });
+    };
+
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) } {
+        AVAuthorizationStatus::Authorized => Ok(()),
+        AVAuthorizationStatus::NotDetermined => {
+            if !can_ask_for(MICROPHONE_USAGE_DESCRIPTION_KEY) {
+                return Err(permission_required(MICROPHONE_PERMISSION));
+            }
+            let granted = wait_for_answer(|sender| {
+                let handler = RcBlock::new(move |granted: Bool| {
+                    let _ = sender.send(granted.as_bool());
+                });
+                unsafe {
+                    AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &handler)
+                };
+            })
+            .ok_or_else(|| permission_required(MICROPHONE_PERMISSION))?;
+
+            if granted {
+                Ok(())
+            } else {
+                Err(permission_denied(MICROPHONE_PERMISSION))
+            }
+        }
+        _ => Err(permission_denied(MICROPHONE_PERMISSION)),
+    }
+}
+
+/// Averages the segment confidences. Partial results report 0 for every segment, which
+/// means the recognizer has not scored them yet, so they have no confidence.
+fn transcription_confidence(transcription: &SFTranscription) -> Option<f32> {
+    let confidences: Vec<f32> = unsafe { transcription.segments() }
+        .iter()
+        .map(|segment| unsafe { segment.confidence() })
+        .collect();
+
+    confidences
+        .iter()
+        .any(|confidence| *confidence > 0.0)
+        .then(|| confidences.iter().sum::<f32>() / confidences.len() as f32)
+}
+
+fn recognition_result(result: &SFSpeechRecognitionResult) -> RecognitionResult {
+    let best = unsafe { result.bestTranscription() };
+    let alternatives = unsafe { result.transcriptions() }
+        .iter()
+        .skip(1)
+        .take(MAX_RECOGNITION_ALTERNATIVES)
+        .map(|transcription| RecognitionAlternative {
+            text: unsafe { transcription.formattedString() }.to_string(),
+            confidence: transcription_confidence(&transcription),
+        })
+        .collect();
+
+    RecognitionResult {
+        text: unsafe { best.formattedString() }.to_string(),
+        confidence: transcription_confidence(&best),
+        is_final: unsafe { result.isFinal() },
+        alternatives,
+    }
+}
+
+fn has_text(result: &RecognitionResult) -> bool {
+    !result.text.trim().is_empty()
+}
+
+fn empty_final_result() -> RecognitionResult {
+    RecognitionResult {
+        text: String::new(),
+        confidence: None,
+        is_final: true,
+        alternatives: vec![],
+    }
+}
+
+fn is_no_speech_error(error: &NSError) -> bool {
+    error.domain().to_string() == NO_SPEECH_ERROR_DOMAIN && error.code() == NO_SPEECH_ERROR_CODE
+}
+
+fn recognition_failed(message: impl Into<String>) -> Error {
+    Error::SpeechRecognitionFailed {
+        message: message.into(),
+    }
+}
+
+/// The error a recognition task reported.
+fn task_error(error: &NSError) -> Error {
+    if is_no_speech_error(error) {
+        Error::NoSpeechDetected
     } else {
-        Err(Error::PermissionDenied {
-            permission: "speech_recognition".to_string(),
+        recognition_failed(error.localizedDescription().to_string())
+    }
+}
+
+// MARK: Audio files
+
+/// A temporary copy of in-memory audio, deleted when dropped.
+struct TemporaryAudioFile(PathBuf);
+
+impl TemporaryAudioFile {
+    fn write(bytes: &[u8]) -> Result<Self> {
+        let mut name = format!("device-ai-speech-{}", uuid::Uuid::new_v4());
+        // Core Audio picks the file parser from the extension, so give it the real format.
+        if let Some(extension) = audio_file_extension(bytes) {
+            name.push('.');
+            name.push_str(extension);
+        }
+
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, bytes)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TemporaryAudioFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The file extension for the audio container in `bytes`, from its signature.
+fn audio_file_extension(bytes: &[u8]) -> Option<&'static str> {
+    let at = |offset: usize, signature: &[u8]| {
+        bytes.get(offset..offset + signature.len()) == Some(signature)
+    };
+
+    if at(0, b"RIFF") && at(8, b"WAVE") {
+        Some("wav")
+    } else if at(0, b"FORM") && at(8, b"AIFC") {
+        Some("aifc")
+    } else if at(0, b"FORM") && at(8, b"AIFF") {
+        Some("aiff")
+    } else if at(0, b"caff") {
+        Some("caf")
+    } else if at(0, b"fLaC") {
+        Some("flac")
+    } else if at(4, b"ftyp") {
+        Some("m4a")
+    } else if at(0, b"ID3") || (bytes.len() > 1 && bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0) {
+        Some("mp3")
+    } else {
+        None
+    }
+}
+
+fn recognize_audio_data(
+    recognizer: &SFSpeechRecognizer,
+    bytes: &[u8],
+) -> Result<RecognitionResult> {
+    let file = TemporaryAudioFile::write(bytes)?;
+    let path = file.0.to_string_lossy();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+    recognize_url(recognizer, &url)
+}
+
+fn recognize_url(recognizer: &SFSpeechRecognizer, url: &NSURL) -> Result<RecognitionResult> {
+    authorize_speech()?;
+
+    let request = unsafe {
+        SFSpeechURLRecognitionRequest::initWithURL(SFSpeechURLRecognitionRequest::alloc(), url)
+    };
+    unsafe { request.setShouldReportPartialResults(false) };
+
+    let (sender, receiver) = mpsc::channel::<Result<RecognitionResult>>();
+    let handler = RcBlock::new(
+        move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
+            let outcome = match (unsafe { result.as_ref() }, unsafe { error.as_ref() }) {
+                (Some(result), _) if unsafe { result.isFinal() } => {
+                    let recognized = recognition_result(result);
+                    if has_text(&recognized) {
+                        Ok(recognized)
+                    } else {
+                        Err(Error::NoSpeechDetected)
+                    }
+                }
+                (_, Some(error)) => Err(task_error(error)),
+                _ => return,
+            };
+            let _ = sender.send(outcome);
+        },
+    );
+
+    let task = unsafe { recognizer.recognitionTaskWithRequest_resultHandler(&request, &handler) };
+
+    match receiver.recv_timeout(FILE_RECOGNITION_TIMEOUT) {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            unsafe { task.cancel() };
+            Err(recognition_failed(
+                "Speech recognition timed out before the recognizer returned a result",
+            ))
+        }
+    }
+}
+
+// MARK: Microphone
+
+/// Rejects a second microphone recognition while one is running, like iOS.
+static MICROPHONE_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct MicrophoneLease;
+
+impl MicrophoneLease {
+    fn acquire() -> Result<Self> {
+        MICROPHONE_BUSY
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| {
+                recognition_failed("Speech recognition is already listening to the microphone")
+            })
+    }
+}
+
+impl Drop for MicrophoneLease {
+    fn drop(&mut self) {
+        MICROPHONE_BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Hands microphone buffers from the audio thread to the current request, if any.
+#[derive(Default)]
+struct AudioSink(Mutex<Option<Retained<SFSpeechAudioBufferRecognitionRequest>>>);
+
+// SAFETY: the audio thread and the recognition thread both use the sink. Retain and release
+// are thread-safe, the mutex serializes access to the request reference, and
+// `appendAudioPCMBuffer:` is designed to be called from an audio tap's thread.
+unsafe impl Send for AudioSink {}
+unsafe impl Sync for AudioSink {}
+
+impl AudioSink {
+    fn route(&self, request: Option<Retained<SFSpeechAudioBufferRecognitionRequest>>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = request;
+    }
+
+    fn append(&self, buffer: *mut AnyObject) {
+        let request = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let (Some(request), false) = (request, buffer.is_null()) {
+            // The typed method takes an `AVAudioPCMBuffer` from objc2-avf-audio, which this
+            // crate does not depend on directly.
+            let _: () = unsafe { msg_send![&request, appendAudioPCMBuffer: buffer] };
+        }
+    }
+}
+
+/// Microphone input through `AVAudioEngine`, forwarded to an [`AudioSink`].
+struct MicrophoneCapture {
+    engine: Retained<AnyObject>,
+    is_running: bool,
+}
+
+impl MicrophoneCapture {
+    fn start(sink: Arc<AudioSink>) -> Result<Self> {
+        unsafe {
+            let engine: Retained<AnyObject> = msg_send![class!(AVAudioEngine), new];
+            let input: Retained<AnyObject> = msg_send![&engine, inputNode];
+            let format: Retained<AnyObject> = msg_send![&input, outputFormatForBus: 0usize];
+            let sample_rate: f64 = msg_send![&format, sampleRate];
+            let channels: u32 = msg_send![&format, channelCount];
+
+            // Without an input device the format is 0 Hz, and installing a tap would raise
+            // an Objective-C exception instead of returning an error.
+            if sample_rate <= 0.0 || channels == 0 {
+                return Err(Error::FeatureNotAvailable {
+                    feature: MICROPHONE_PERMISSION.to_string(),
+                });
+            }
+
+            let tap = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
+                sink.append(buffer);
+            });
+            let _: () = msg_send![
+                &input,
+                installTapOnBus: 0usize,
+                bufferSize: MICROPHONE_TAP_BUFFER_SIZE,
+                format: &*format,
+                block: &*tap
+            ];
+
+            let capture = Self {
+                engine,
+                is_running: true,
+            };
+            let _: () = msg_send![&capture.engine, prepare];
+            let started: std::result::Result<(), Retained<NSError>> =
+                msg_send![&capture.engine, startAndReturnError: _];
+
+            started.map(|()| capture).map_err(|error| {
+                recognition_failed(format!(
+                    "Failed to start the audio engine: {}",
+                    error.localizedDescription()
+                ))
+            })
+        }
+    }
+
+    fn stop(&mut self) {
+        if !self.is_running {
+            return;
+        }
+        self.is_running = false;
+
+        unsafe {
+            let _: () = msg_send![&self.engine, stop];
+            let input: Retained<AnyObject> = msg_send![&self.engine, inputNode];
+            let _: () = msg_send![&input, removeTapOnBus: 0usize];
+        }
+    }
+}
+
+impl Drop for MicrophoneCapture {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What a recognition task's result handler reported, tagged with its utterance.
+enum TaskEvent {
+    Result {
+        utterance: u64,
+        result: RecognitionResult,
+    },
+    Error {
+        utterance: u64,
+        error: Error,
+    },
+}
+
+#[derive(Default)]
+struct LiveInbox {
+    events: VecDeque<TaskEvent>,
+    stop_requested: bool,
+}
+
+/// The channel between a live recognition's thread and everything that wakes it: result
+/// handlers on the recognizer's queue and `stop` callers.
+#[derive(Default)]
+struct LiveControl {
+    inbox: Mutex<LiveInbox>,
+    wake: Condvar,
+}
+
+impl LiveControl {
+    fn update(&self, change: impl FnOnce(&mut LiveInbox)) {
+        change(&mut self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        self.wake.notify_all();
+    }
+
+    fn post(&self, event: TaskEvent) {
+        self.update(|inbox| inbox.events.push_back(event));
+    }
+
+    fn request_stop(&self) {
+        self.update(|inbox| inbox.stop_requested = true);
+    }
+
+    /// Waits up to `timeout` for news and takes it: the task events, and whether a stop was
+    /// requested since the last call.
+    fn wait(&self, timeout: Duration) -> (Vec<TaskEvent>, bool) {
+        let inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut inbox, _) = self
+            .wake
+            .wait_timeout_while(inbox, timeout, |inbox| {
+                inbox.events.is_empty() && !inbox.stop_requested
+            })
+            .unwrap_or_else(|e| e.into_inner());
+
+        (
+            inbox.events.drain(..).collect(),
+            std::mem::take(&mut inbox.stop_requested),
+        )
+    }
+}
+
+type TranscriptHandler = Box<dyn FnMut(&RecognitionResult)>;
+
+/// One microphone recognition, driven by the rules in `speech_live_ctrl`, with the same
+/// behavior as `LiveRecognition` in the iOS plugin.
+///
+/// Each utterance gets its own request and number, so a late callback from an earlier
+/// task cannot affect a later one. A continuous recognition starts a new utterance after
+/// each final result and ends when an utterance hears no speech.
+struct LiveRecognition {
+    recognizer: Retained<SFSpeechRecognizer>,
+    continuous: bool,
+    on_transcript: TranscriptHandler,
+    control: Arc<LiveControl>,
+    sink: Arc<AudioSink>,
+    capture: MicrophoneCapture,
+    request: Option<Retained<SFSpeechAudioBufferRecognitionRequest>>,
+    task: Option<Retained<SFSpeechRecognitionTask>>,
+    utterance: u64,
+    utterance_started_at: Instant,
+    last_change_at: Option<Instant>,
+    end_audio_sent_at: Option<Instant>,
+    latest: Option<RecognitionResult>,
+    finals: Vec<RecognitionResult>,
+    is_stopping: bool,
+}
+
+impl LiveRecognition {
+    fn start(
+        recognizer: Retained<SFSpeechRecognizer>,
+        continuous: bool,
+        control: Arc<LiveControl>,
+        on_transcript: TranscriptHandler,
+    ) -> Result<Self> {
+        let sink = Arc::new(AudioSink::default());
+        let capture = MicrophoneCapture::start(Arc::clone(&sink))?;
+
+        Ok(Self {
+            recognizer,
+            continuous,
+            on_transcript,
+            control,
+            sink,
+            capture,
+            request: None,
+            task: None,
+            utterance: 0,
+            utterance_started_at: Instant::now(),
+            last_change_at: None,
+            end_audio_sent_at: None,
+            latest: None,
+            finals: Vec::new(),
+            is_stopping: false,
         })
     }
-}
 
-/// Recognize speech from an audio file
-fn speech_recognize_from_file_data(
-    audio_data: Vec<u8>,
-    options: &crate::models::RecognitionOptions,
-) -> Result<crate::models::RecognitionResult> {
-    unsafe {
-        let recognizer = create_available_speech_recognizer(options)?;
-
-        // Create NSURL for the audio data (we need to write to a temp file)
-        let temp_dir = std::env::temp_dir();
-        let temp_path = temp_dir.join(format!("speech_recognition_{}.wav", uuid::Uuid::new_v4()));
-        std::fs::write(&temp_path, &audio_data).map_err(|e| Error::SpeechRecognitionFailed {
-            message: format!("Failed to write temp audio file: {e}"),
-        })?;
-
-        let path_str = temp_path
-            .to_str()
-            .ok_or_else(|| Error::SpeechRecognitionFailed {
-                message: "Invalid temp file path".to_string(),
-            })?;
-        let path_ns = NSString::from_str(path_str);
-        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*path_ns];
-
-        // Create recognition request from URL
-        let request: *mut AnyObject = msg_send![class!(SFSpeechURLRecognitionRequest), alloc];
-        let request: *mut AnyObject = msg_send![request, initWithURL: url];
-
-        if request.is_null() {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(Error::SpeechRecognitionFailed {
-                message: "Failed to create recognition request".to_string(),
-            });
-        }
-
-        let _: () = msg_send![request, setShouldReportPartialResults: false];
-
-        // Shared result storage
-        let result_data = Arc::new((
-            Mutex::new(None::<Result<crate::models::RecognitionResult>>),
-            Condvar::new(),
-        ));
-        let result_data_clone = result_data.clone();
-
-        // Create completion block
-        let block = StackBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
-            let (lock, cvar) = &*result_data_clone;
-
-            if !error.is_null() {
-                // Get error description
-                let desc: *mut AnyObject = msg_send![error, localizedDescription];
-                let ns_str: &NSString = &*(desc as *const NSString);
-                let error_msg = ns_str.to_string();
-
-                let mut data = lock.lock().unwrap_or_else(|e| e.into_inner());
-                *data = Some(Err(crate::Error::SpeechRecognitionFailed {
-                    message: format!("Recognition error: {error_msg}"),
-                }));
-                cvar.notify_one();
-                return;
-            }
-
-            if !result.is_null() {
-                let is_final: bool = msg_send![result, isFinal];
-
-                // Only process final results
-                if is_final {
-                    let best_transcription: *mut AnyObject = msg_send![result, bestTranscription];
-                    if !best_transcription.is_null() {
-                        let formatted_string: *mut AnyObject =
-                            msg_send![best_transcription, formattedString];
-                        if !formatted_string.is_null() {
-                            let ns_str: &NSString = &*(formatted_string as *const NSString);
-                            let text = ns_str.to_string();
-                            let confidence = extract_transcription_confidence(best_transcription);
-
-                            let mut data = lock.lock().unwrap_or_else(|e| e.into_inner());
-                            *data = Some(Ok(crate::models::RecognitionResult {
-                                text,
-                                confidence,
-                                is_final: true,
-                                alternatives: vec![],
-                            }));
-                            cvar.notify_one();
-                        }
-                    }
-                }
-            }
-        });
-        let block = block.copy();
-
-        // Start recognition task
-        let task: *mut AnyObject =
-            msg_send![recognizer, recognitionTaskWithRequest: request, resultHandler: &*block];
-
-        if task.is_null() {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(Error::SpeechRecognitionFailed {
-                message: "Failed to start recognition task".to_string(),
-            });
-        }
-
-        // Wait for result with timeout (30 seconds for file processing)
-        let (lock, cvar) = &*result_data;
-        let result = {
-            let data = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut wait_result = cvar
-                .wait_timeout(data, Duration::from_secs(30))
-                .unwrap_or_else(|e| e.into_inner());
-
-            if wait_result.1.timed_out() {
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(Error::SpeechRecognitionFailed {
-                    message: "Speech recognition timed out - no response from recognizer"
-                        .to_string(),
-                });
-            }
-
-            wait_result.0.take()
-        };
-
-        // Clean up temp file
-        let _ = std::fs::remove_file(&temp_path);
-
-        match result {
-            Some(Ok(res)) => Ok(res),
-            Some(Err(e)) => Err(e),
-            None => Err(Error::SpeechRecognitionFailed {
-                message: "No speech recognized in audio file".to_string(),
-            }),
-        }
-    }
-}
-
-/// Shared mutable state of a live recognition session.
-///
-/// The recognition handler (arbitrary queue) updates `best`/`final_result`
-/// and notifies; the session loop on the caller's thread reads snapshots
-/// and drives [`crate::speech_live_ctrl`] decisions.
-#[derive(Default)]
-struct LiveSession {
-    /// Best accumulated transcription so far (partial or final).
-    best: Option<crate::models::RecognitionResult>,
-    /// Final result delivered by the recognizer (isFinal = true).
-    final_result: Option<crate::models::RecognitionResult>,
-    /// Fatal recognizer error (handler delivers `error != nil`).
-    error: Option<crate::Error>,
-    /// Instant of the last recognition result (partial included).
-    last_change: Option<std::time::Instant>,
-}
-
-impl LiveSession {
-    /// Builds a state-machine snapshot. `last_change` is converted from a
-    /// wall-clock instant to "elapsed at arrival" (the machine's scale).
-    fn snapshot(
-        &self,
-        now: std::time::Instant,
-        started: std::time::Instant,
-    ) -> speech_live_ctrl::LiveState {
-        speech_live_ctrl::LiveState {
-            have_text: self
-                .best
-                .as_ref()
-                .is_some_and(|r| !r.text.trim().is_empty()),
-            last_change: self
-                .last_change
-                .map(|t| t.saturating_duration_since(started)),
-            // `elapsed` is time since session start.
-            elapsed: now.saturating_duration_since(started),
-            end_audio_sent: false,
-            end_audio_at: None,
-        }
-    }
-}
-
-/// Recognize speech from microphone (live input)
-fn speech_recognize_from_microphone(
-    options: crate::models::RecognitionOptions,
-) -> Result<crate::models::RecognitionResult> {
-    /// Tick of the session decision loop.
-    const TICK: Duration = Duration::from_millis(200);
-
-    unsafe {
-        let recognizer = create_available_speech_recognizer(&options)?;
-
-        // Create audio engine and request
-        let audio_engine: *mut AnyObject = msg_send![class!(AVAudioEngine), new];
-        let input_node: *mut AnyObject = msg_send![audio_engine, inputNode];
-
-        let request: *mut AnyObject = msg_send![class!(SFSpeechAudioBufferRecognitionRequest), new];
-        // Partial results are required: with `false` the recognizer only
-        // reports a final result after `endAudio`, so silence detection
-        // (which is what sends `endAudio`) would never fire.
-        let _: () = msg_send![request, setShouldReportPartialResults: true];
-
-        // Configure audio session
-        let session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
-        let category = NSString::from_str("AVAudioSessionCategoryRecord");
-        let mode = NSString::from_str("AVAudioSessionModeMeasurement");
-        let mut session_error: *mut NSError = std::ptr::null_mut();
-        let _: bool = msg_send![session, setCategory: &*category, mode: &*mode, options: 0usize, error: &mut session_error];
-        let _: bool =
-            msg_send![session, setActive: true, withOptions: 0usize, error: &mut session_error];
-
-        // Shared result storage
-        let session_state = Arc::new((Mutex::new(LiveSession::default()), Condvar::new()));
-        let state_clone = session_state.clone();
-
-        // Create completion block
-        let block = StackBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
-            let (lock, cvar) = &*state_clone;
-
-            if !error.is_null() {
-                let desc: *mut AnyObject = msg_send![error, localizedDescription];
-                let ns_str: &NSString = &*(desc as *const NSString);
-                let error_msg = ns_str.to_string();
-
-                let mut data = lock.lock().unwrap_or_else(|e| e.into_inner());
-                data.error = Some(crate::Error::SpeechRecognitionFailed {
-                    message: format!("Recognition error: {error_msg}"),
-                });
-                cvar.notify_one();
-                return;
-            }
-
-            if !result.is_null() {
-                let best_transcription: *mut AnyObject = msg_send![result, bestTranscription];
-                if best_transcription.is_null() {
-                    return;
-                }
-                let formatted_string: *mut AnyObject =
-                    msg_send![best_transcription, formattedString];
-                if formatted_string.is_null() {
-                    return;
-                }
-                let ns_str: &NSString = &*(formatted_string as *const NSString);
-                let text = ns_str.to_string();
-
-                let is_final: bool = msg_send![result, isFinal];
-                let confidence = extract_transcription_confidence(best_transcription);
-                let now = std::time::Instant::now();
-
-                let mut data = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let recognized = crate::models::RecognitionResult {
-                    text,
-                    confidence,
-                    is_final,
-                    alternatives: vec![],
-                };
-                if is_final {
-                    data.final_result = Some(recognized);
-                } else {
-                    data.best = Some(recognized);
-                    data.last_change = Some(now);
-                }
-                cvar.notify_one();
-            }
-        });
-        let block = block.copy();
-
-        // Start recognition task
-        let task: *mut AnyObject =
-            msg_send![recognizer, recognitionTaskWithRequest: request, resultHandler: &*block];
-
-        if task.is_null() {
-            return Err(Error::SpeechRecognitionFailed {
-                message: "Failed to start recognition task".to_string(),
-            });
-        }
-
-        // Install tap on audio input
-        let recording_format: *mut AnyObject = msg_send![input_node, outputFormatForBus: 0usize];
-        let tap_block = StackBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
-            let _: () = msg_send![request, appendAudioPCMBuffer: buffer];
-        });
-        let tap_block = tap_block.copy();
-
-        let _: () = msg_send![input_node, installTapOnBus: 0usize, bufferSize: 1024u32, format: recording_format, block: &*tap_block];
-
-        // Start audio engine
-        let mut engine_error: *mut NSError = std::ptr::null_mut();
-        let started: bool = msg_send![audio_engine, startAndReturnError: &mut engine_error];
-
-        if !started {
-            return Err(Error::SpeechRecognitionFailed {
-                message: "Failed to start audio engine".to_string(),
-            });
-        }
-
-        let started_at = std::time::Instant::now();
-        let mut end_audio_sent = false;
-        let mut end_audio_at: Option<std::time::Instant> = None;
-
-        // Session decision loop: wake on every handler callback or TICK,
-        // evaluate the state machine, send `endAudio` on end-of-utterance,
-        // and finish as soon as a final result, an error, or a cancellation
-        // boundary is reached.
-        let outcome = 'session: loop {
-            let (lock, cvar) = &*session_state;
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-
-            loop {
-                let now = std::time::Instant::now();
-
-                // Fatal error from the handler → surface it as-is.
-                if let Some(err) = data_take_error(&mut guard) {
-                    break 'session Err(err);
-                }
-                // Final result delivered → done.
-                if let Some(final_result) = guard.final_result.clone() {
-                    break 'session Ok(final_result);
-                }
-
-                // Snapshot for the state machine. `last_change`/`end_audio_at`
-                // are converted to the machine's "elapsed" scale.
-                let mut snapshot = guard.snapshot(now, started_at);
-                snapshot.end_audio_sent = end_audio_sent;
-                snapshot.end_audio_at =
-                    end_audio_at.map(|t| t.saturating_duration_since(started_at));
-
-                match speech_live_ctrl::next_action(&snapshot) {
-                    LiveAction::Continue => {
-                        // The loop re-checks after each handler wakeup; fall
-                        // through to the timed wait below.
-                        break;
-                    }
-                    LiveAction::EndAudio => {
-                        drop(guard);
-                        let _: () = msg_send![request, endAudio];
-                        end_audio_sent = true;
-                        end_audio_at = Some(std::time::Instant::now());
-                        // Re-acquire and continue waiting for the final result.
-                        guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    }
-                    LiveAction::CancelNoSpeech => {
-                        break 'session Err(crate::Error::NoSpeechDetected);
-                    }
-                    LiveAction::CancelTimeout => {
-                        // Grace expired after endAudio: prefer the best
-                        // accumulated text over dropping the user's input.
-                        match guard.best.clone() {
-                            Some(best) if !best.text.trim().is_empty() => {
-                                break 'session Ok(best);
-                            }
-                            _ => {
-                                break 'session Err(Error::SpeechRecognitionFailed {
-                                    message: "Speech recognition timed out".to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Timed wait: returns early on every handler notification.
-            // The guard is dropped before the next outer iteration re-locks —
-            // the outer `lock.lock()` would otherwise deadlock against this
-            // still-held guard (std Mutex is not reentrant).
-            let (guard2, _timeout) = cvar
-                .wait_timeout(guard, TICK)
-                .unwrap_or_else(|e| e.into_inner());
-            drop(guard2);
-        };
-
-        // Cleanup: stop the engine, remove the tap, ensure `endAudio` was
-        // delivered (harmless on early exits — the task is finishing anyway),
-        // and deactivate the audio session.
-        let _: () = msg_send![audio_engine, stop];
-        let _: () = msg_send![input_node, removeTapOnBus: 0usize];
-        if !end_audio_sent {
-            let _: () = msg_send![request, endAudio];
-        }
-        let mut deactivate_error: *mut NSError = std::ptr::null_mut();
-        let _: bool =
-            msg_send![session, setActive: false, withOptions: 0usize, error: &mut deactivate_error];
-
+    /// Runs until the recognition ends, then releases the microphone.
+    fn run(&mut self) -> Result<RecognitionResult> {
+        let outcome = self.listen();
+        self.release();
         outcome
     }
-}
 
-/// Takes the session error if the handler delivered one.
-fn data_take_error(session: &mut LiveSession) -> Option<crate::Error> {
-    session.error.take()
-}
+    fn listen(&mut self) -> Result<RecognitionResult> {
+        self.begin_utterance();
 
-// MARK: - Streaming Speech Recognition
-
-struct StreamingSpeechSession {
-    audio_engine: usize,
-    input_node: usize,
-    request: usize,
-    task: usize,
-    latest_result: Arc<Mutex<Option<crate::models::RecognitionResult>>>,
-}
-
-unsafe impl Send for StreamingSpeechSession {}
-unsafe impl Sync for StreamingSpeechSession {}
-
-static STREAMING_SESSIONS: std::sync::OnceLock<
-    Mutex<std::collections::HashMap<String, StreamingSpeechSession>>,
-> = std::sync::OnceLock::new();
-
-fn get_streaming_sessions(
-) -> &'static Mutex<std::collections::HashMap<String, StreamingSpeechSession>> {
-    STREAMING_SESSIONS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub type SpeechTranscriptCallback =
-    Arc<dyn Fn(crate::models::SpeechTranscriptEvent) + Send + Sync + 'static>;
-static TRANSCRIPT_CALLBACK: std::sync::OnceLock<
-    std::sync::RwLock<Option<SpeechTranscriptCallback>>,
-> = std::sync::OnceLock::new();
-
-fn get_transcript_callback() -> &'static std::sync::RwLock<Option<SpeechTranscriptCallback>> {
-    TRANSCRIPT_CALLBACK.get_or_init(|| std::sync::RwLock::new(None))
-}
-
-/// Set a global callback to receive streaming speech transcript deltas.
-pub fn set_speech_transcript_callback(callback: Option<SpeechTranscriptCallback>) {
-    let mut lock = get_transcript_callback().write().unwrap();
-    *lock = callback;
-}
-
-/// Start streaming speech recognition.
-pub fn speech_recognize_start(
-    options: crate::models::RecognitionOptions,
-) -> Result<crate::models::SpeechSessionId> {
-    unsafe {
-        let recognizer = create_available_speech_recognizer(&options)?;
-
-        let audio_engine: *mut AnyObject = msg_send![class!(AVAudioEngine), new];
-        let input_node: *mut AnyObject = msg_send![audio_engine, inputNode];
-
-        let request: *mut AnyObject = msg_send![class!(SFSpeechAudioBufferRecognitionRequest), new];
-        let _: () = msg_send![request, setShouldReportPartialResults: true];
-
-        let session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
-        let category = NSString::from_str("AVAudioSessionCategoryRecord");
-        let mode = NSString::from_str("AVAudioSessionModeMeasurement");
-        let mut session_error: *mut NSError = std::ptr::null_mut();
-        let _: bool = msg_send![session, setCategory: &*category, mode: &*mode, options: 0usize, error: &mut session_error];
-        let _: bool =
-            msg_send![session, setActive: true, withOptions: 0usize, error: &mut session_error];
-
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let latest_result = Arc::new(Mutex::new(None));
-        let latest_clone = latest_result.clone();
-        let session_id_clone = session_id.clone();
-
-        let block =
-            block2::StackBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
-                if !error.is_null() {
-                    return;
+        loop {
+            let (events, stop_requested) = self.control.wait(LIVE_TICK);
+            for event in events {
+                if let Some(outcome) = self.handle(event) {
+                    return outcome;
                 }
-                if !result.is_null() {
-                    let best_transcription: *mut AnyObject = msg_send![result, bestTranscription];
-                    if best_transcription.is_null() {
-                        return;
-                    }
-                    let formatted_string: *mut AnyObject =
-                        msg_send![best_transcription, formattedString];
-                    if formatted_string.is_null() {
-                        return;
-                    }
-                    let ns_str: &NSString = &*(formatted_string as *const NSString);
-                    let text = ns_str.to_string();
+            }
 
-                    let is_final: bool = msg_send![result, isFinal];
-                    let confidence = extract_transcription_confidence(best_transcription);
-
-                    let recognition_result = crate::models::RecognitionResult {
-                        text: text.clone(),
-                        confidence,
-                        is_final,
-                        alternatives: vec![],
-                    };
-
-                    {
-                        let mut lock = latest_clone.lock().unwrap_or_else(|e| e.into_inner());
-                        *lock = Some(recognition_result);
-                    }
-
-                    if let Some(cb) = &*get_transcript_callback().read().unwrap() {
-                        cb(crate::models::SpeechTranscriptEvent {
-                            session_id: session_id_clone.clone(),
-                            text,
-                            confidence,
-                            is_final,
-                            alternatives: vec![],
-                        });
-                    }
+            if stop_requested && !self.is_stopping {
+                if let Some(outcome) = self.stop() {
+                    return outcome;
                 }
-            });
-        let block = block.copy();
+            }
 
-        let task: *mut AnyObject =
-            msg_send![recognizer, recognitionTaskWithRequest: request, resultHandler: &*block];
-        if task.is_null() {
-            return Err(Error::SpeechRecognitionFailed {
-                message: "Failed to start recognition task".to_string(),
-            });
+            if let Some(outcome) = self.tick() {
+                return outcome;
+            }
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(task) = self.task.take() {
+            unsafe { task.cancel() };
+        }
+        self.sink.route(None);
+        self.capture.stop();
+    }
+
+    fn begin_utterance(&mut self) {
+        let request = unsafe { SFSpeechAudioBufferRecognitionRequest::new() };
+        // Partial results drive silence detection, even when the caller does not want them.
+        unsafe { request.setShouldReportPartialResults(true) };
+
+        self.utterance += 1;
+        self.utterance_started_at = Instant::now();
+        self.last_change_at = None;
+        self.end_audio_sent_at = None;
+        self.latest = None;
+        self.sink.route(Some(request.clone()));
+
+        let control = Arc::clone(&self.control);
+        let utterance = self.utterance;
+        let handler = RcBlock::new(
+            move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
+                if let Some(result) = unsafe { result.as_ref() } {
+                    control.post(TaskEvent::Result {
+                        utterance,
+                        result: recognition_result(result),
+                    });
+                }
+                if let Some(error) = unsafe { error.as_ref() } {
+                    control.post(TaskEvent::Error {
+                        utterance,
+                        error: task_error(error),
+                    });
+                }
+            },
+        );
+
+        self.task = Some(unsafe {
+            self.recognizer
+                .recognitionTaskWithRequest_resultHandler(&request, &handler)
+        });
+        self.request = Some(request);
+    }
+
+    fn handle(&mut self, event: TaskEvent) -> Option<Result<RecognitionResult>> {
+        match event {
+            TaskEvent::Result { utterance, result } if utterance == self.utterance => {
+                if self.latest.as_ref().map(|latest| &latest.text) != Some(&result.text) {
+                    self.last_change_at = Some(Instant::now());
+                }
+                self.latest = Some(result.clone());
+
+                if result.is_final {
+                    return self.complete_utterance(result);
+                }
+                (self.on_transcript)(&result);
+                None
+            }
+            TaskEvent::Error { utterance, error } if utterance == self.utterance => {
+                Some(self.fail(error))
+            }
+            _ => None,
+        }
+    }
+
+    fn complete_utterance(
+        &mut self,
+        mut result: RecognitionResult,
+    ) -> Option<Result<RecognitionResult>> {
+        result.is_final = true;
+        self.task = None;
+
+        if has_text(&result) {
+            (self.on_transcript)(&result);
+            self.finals.push(result);
         }
 
-        let recording_format: *mut AnyObject = msg_send![input_node, outputFormatForBus: 0usize];
-        let tap_block =
-            block2::StackBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
-                let _: () = msg_send![request, appendAudioPCMBuffer: buffer];
-            });
-        let tap_block = tap_block.copy();
+        if self.continuous && !self.is_stopping {
+            self.begin_utterance();
+            None
+        } else if self.finals.is_empty() && !self.is_stopping {
+            Some(Err(Error::NoSpeechDetected))
+        } else {
+            Some(Ok(self.combined_result()))
+        }
+    }
 
-        let _: () = msg_send![input_node, installTapOnBus: 0usize, bufferSize: 1024u32, format: recording_format, block: &*tap_block];
-
-        let mut engine_error: *mut NSError = std::ptr::null_mut();
-        let started: bool = msg_send![audio_engine, startAndReturnError: &mut engine_error];
-        if !started {
-            return Err(Error::SpeechRecognitionFailed {
-                message: "Failed to start audio engine".to_string(),
-            });
+    fn fail(&mut self, error: Error) -> Result<RecognitionResult> {
+        if let Some(mut latest) = self.latest.take().filter(has_text) {
+            latest.is_final = true;
+            (self.on_transcript)(&latest);
+            self.finals.push(latest);
         }
 
-        let _: *mut AnyObject = msg_send![audio_engine, retain];
-        let _: *mut AnyObject = msg_send![input_node, retain];
-        let _: *mut AnyObject = msg_send![request, retain];
-        let _: *mut AnyObject = msg_send![task, retain];
+        if !self.finals.is_empty() || self.is_stopping {
+            Ok(self.combined_result())
+        } else {
+            Err(error)
+        }
+    }
 
-        let streaming_session = StreamingSpeechSession {
-            audio_engine: audio_engine as usize,
-            input_node: input_node as usize,
-            request: request as usize,
-            task: task as usize,
-            latest_result,
+    /// Stops listening. The recognition then ends when the recognizer delivers the final
+    /// result for what it heard, or after the final grace period.
+    fn stop(&mut self) -> Option<Result<RecognitionResult>> {
+        self.is_stopping = true;
+        self.capture.stop();
+
+        if self.latest.as_ref().is_some_and(has_text) {
+            self.send_end_audio(Instant::now());
+            None
+        } else {
+            Some(Ok(self.combined_result()))
+        }
+    }
+
+    fn tick(&mut self) -> Option<Result<RecognitionResult>> {
+        let now = Instant::now();
+        let since_start =
+            |instant: Instant| instant.saturating_duration_since(self.utterance_started_at);
+        let state = LiveState {
+            have_text: self.latest.as_ref().is_some_and(has_text),
+            last_change: self.last_change_at.map(since_start),
+            elapsed: since_start(now),
+            end_audio_sent: self.end_audio_sent_at.is_some(),
+            end_audio_at: self.end_audio_sent_at.map(since_start),
         };
 
-        let mut sessions = get_streaming_sessions().lock().unwrap();
-        sessions.insert(session_id.clone(), streaming_session);
+        match speech_live_ctrl::next_action(&state) {
+            LiveAction::Continue => None,
+            LiveAction::EndAudio => {
+                self.send_end_audio(now);
+                None
+            }
+            LiveAction::CancelNoSpeech => Some(if self.finals.is_empty() {
+                Err(Error::NoSpeechDetected)
+            } else {
+                Ok(self.combined_result())
+            }),
+            LiveAction::CancelTimeout => {
+                if let Some(latest) = self.latest.clone().filter(has_text) {
+                    if let Some(task) = self.task.take() {
+                        unsafe { task.cancel() };
+                    }
+                    self.complete_utterance(latest)
+                } else if !self.finals.is_empty() || self.is_stopping {
+                    Some(Ok(self.combined_result()))
+                } else {
+                    Some(Err(recognition_failed("Speech recognition timed out")))
+                }
+            }
+        }
+    }
 
-        Ok(session_id)
+    fn send_end_audio(&mut self, now: Instant) {
+        if self.end_audio_sent_at.is_some() {
+            return;
+        }
+
+        self.sink.route(None);
+        if let Some(request) = &self.request {
+            unsafe { request.endAudio() };
+        }
+        self.end_audio_sent_at = Some(now);
+
+        // A continuous recognition keeps the microphone open for the next utterance.
+        if !self.continuous || self.is_stopping {
+            self.capture.stop();
+        }
+    }
+
+    fn combined_result(&self) -> RecognitionResult {
+        match self.finals.as_slice() {
+            [] => empty_final_result(),
+            [only] => only.clone(),
+            finals => {
+                let confidences: Vec<f32> = finals
+                    .iter()
+                    .filter_map(|result| result.confidence)
+                    .collect();
+                RecognitionResult {
+                    text: finals
+                        .iter()
+                        .map(|result| result.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    confidence: (!confidences.is_empty())
+                        .then(|| confidences.iter().sum::<f32>() / confidences.len() as f32),
+                    is_final: true,
+                    alternatives: vec![],
+                }
+            }
+        }
     }
 }
 
-/// Stop streaming speech recognition and retrieve final transcription result.
-pub fn speech_recognize_stop(
-    session_id: crate::models::SpeechSessionId,
-) -> Result<crate::models::RecognitionResult> {
-    let session = {
-        let mut sessions = get_streaming_sessions().lock().unwrap();
-        sessions.remove(&session_id)
-    };
+impl Drop for LiveRecognition {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
-    let session = match session {
-        Some(s) => s,
-        None => {
-            return Err(Error::SpeechRecognitionFailed {
-                message: format!("Speech session not found: {session_id}"),
-            });
-        }
-    };
+// MARK: Streaming sessions
 
-    unsafe {
-        let audio_engine = session.audio_engine as *mut AnyObject;
-        let input_node = session.input_node as *mut AnyObject;
-        let request = session.request as *mut AnyObject;
-        let task = session.task as *mut AnyObject;
+struct StreamingSession {
+    control: Arc<LiveControl>,
+    outcome: mpsc::Receiver<Result<RecognitionResult>>,
+}
 
-        let _: () = msg_send![audio_engine, stop];
-        let _: () = msg_send![input_node, removeTapOnBus: 0usize];
-        let _: () = msg_send![request, endAudio];
-        let _: () = msg_send![task, cancel];
+fn streaming_sessions() -> &'static Mutex<HashMap<SpeechSessionId, StreamingSession>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<SpeechSessionId, StreamingSession>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
-        let _: () = msg_send![audio_engine, release];
-        let _: () = msg_send![input_node, release];
-        let _: () = msg_send![request, release];
-        let _: () = msg_send![task, release];
+/// Start listening to the microphone on a background thread. Transcripts go to
+/// `on_transcript` on that thread.
+pub fn speech_recognize_start<F>(
+    options: RecognitionOptions,
+    mut on_transcript: F,
+) -> Result<SpeechSessionId>
+where
+    F: FnMut(SpeechTranscriptEvent) + Send + 'static,
+{
+    if !matches!(options.audio_source, None | Some(AudioSource::Microphone)) {
+        return Err(Error::InvalidArgument {
+            message: "Streaming recognition only listens to the microphone. Use recognize for audio files."
+                .to_string(),
+        });
     }
 
-    let result = {
-        let lock = session
-            .latest_result
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        lock.clone().unwrap_or(crate::models::RecognitionResult {
-            text: String::new(),
-            confidence: None,
-            is_final: true,
-            alternatives: vec![],
-        })
-    };
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let control = Arc::new(LiveControl::default());
+    let (started_sender, started) = mpsc::channel::<Result<()>>();
+    let (outcome_sender, outcome) = mpsc::channel();
 
-    Ok(result)
+    let thread_control = Arc::clone(&control);
+    let thread_session_id = session_id.clone();
+    std::thread::Builder::new()
+        .name("device-ai-speech".to_string())
+        .spawn(move || {
+            let interim_results = options.interim_results;
+            let on_result = move |result: &RecognitionResult| {
+                if result.is_final || interim_results {
+                    on_transcript(SpeechTranscriptEvent {
+                        session_id: thread_session_id.clone(),
+                        text: result.text.clone(),
+                        confidence: result.confidence,
+                        is_final: result.is_final,
+                        alternatives: result.alternatives.clone(),
+                    });
+                }
+            };
+            let prepared = speech_recognizer(options.language.as_deref()).and_then(|recognizer| {
+                authorize_speech()?;
+                authorize_microphone()?;
+                let lease = MicrophoneLease::acquire()?;
+                let live = LiveRecognition::start(
+                    recognizer,
+                    options.continuous,
+                    thread_control,
+                    Box::new(on_result),
+                )?;
+                Ok((live, lease))
+            });
+            let (mut live, _lease) = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let _ = started_sender.send(Err(error));
+                    return;
+                }
+            };
+            let _ = started_sender.send(Ok(()));
+
+            let result = live.run();
+            // A failure ends the transcript stream with an empty final transcript, like
+            // iOS. The error itself is returned by `stop`.
+            if result.is_err() {
+                (live.on_transcript)(&empty_final_result());
+            }
+            let _ = outcome_sender.send(result);
+        })?;
+
+    started
+        .recv()
+        .map_err(|_| recognition_failed("The speech recognition thread ended unexpectedly"))??;
+
+    streaming_sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id.clone(), StreamingSession { control, outcome });
+
+    Ok(session_id)
+}
+
+/// Stop a streaming session and wait (bounded) for its final result. A session that
+/// already ended by itself returns how it ended.
+pub fn speech_recognize_stop(session_id: SpeechSessionId) -> Result<RecognitionResult> {
+    let session = streaming_sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&session_id)
+        .ok_or(Error::InvalidSessionId { session_id })?;
+
+    session.control.request_stop();
+    session
+        .outcome
+        .recv_timeout(speech_live_ctrl::FINAL_GRACE + LIVE_TICK + STOP_MARGIN)
+        .unwrap_or_else(|_| {
+            Err(recognition_failed(
+                "Speech recognition did not stop in time",
+            ))
+        })
 }
 
 // =============================================================================
 // Speech Synthesis
 // =============================================================================
 
-/// Synthesize and speak text using NSSpeechSynthesizer.
-pub fn speech_synthesize(text: &str, options: SynthesisOptions) -> Result<()> {
-    unsafe {
-        // Create NSSpeechSynthesizer
-        let synthesizer: *mut AnyObject = msg_send![class!(NSSpeechSynthesizer), alloc];
+// `AVSpeechSynthesizer` and its voices live in AVFAudio. objc2-avf-audio has typed
+// bindings, but this crate only reaches it through objc2-speech, which does not enable
+// them, so these calls use `msg_send!`.
+#[link(name = "AVFAudio", kind = "framework")]
+extern "C" {
+    static AVSpeechUtteranceDefaultSpeechRate: f32;
+    static AVSpeechUtteranceMinimumSpeechRate: f32;
+    static AVSpeechUtteranceMaximumSpeechRate: f32;
+}
 
-        // Initialize with voice if specified
-        let synthesizer: *mut AnyObject = if let Some(ref voice_id) = options.voice {
-            let voice_str = NSString::from_str(voice_id);
-            msg_send![synthesizer, initWithVoice: &*voice_str]
-        } else {
-            msg_send![synthesizer, init]
-        };
+/// `AVSpeechUtterance.pitchMultiplier` accepts 0.5 to 2.0.
+const MIN_PITCH: f32 = 0.5;
+const MAX_PITCH: f32 = 2.0;
 
-        if synthesizer.is_null() {
-            return Err(Error::SpeechSynthesisFailed {
-                message: "Failed to create speech synthesizer".to_string(),
-            });
-        }
+/// `AVSpeechSynthesisVoiceQuality` and `AVSpeechSynthesisVoiceGender` raw values.
+const VOICE_QUALITY_ENHANCED: isize = 2;
+const VOICE_QUALITY_PREMIUM: isize = 3;
+const VOICE_GENDER_MALE: isize = 1;
+const VOICE_GENDER_FEMALE: isize = 2;
 
-        // Set rate if specified (normal rate is about 180-200 words/min)
-        if let Some(rate) = options.rate {
-            // NSSpeechSynthesizer rate is words per minute, normalize around 175
-            let words_per_minute: f32 = 175.0 * rate;
-            let _: () = msg_send![synthesizer, setRate: words_per_minute];
-        }
+const SPEAKING_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const SPEECH_START_TIMEOUT: Duration = Duration::from_secs(5);
 
-        // Set volume if specified
-        if let Some(volume) = options.volume {
-            let _: () = msg_send![synthesizer, setVolume: volume];
-        }
-
-        // Speak the text
-        let ns_text = NSString::from_str(text);
-        let success: bool = msg_send![synthesizer, startSpeakingString: &*ns_text];
-
-        if !success {
-            return Err(Error::SpeechSynthesisFailed {
-                message: "Failed to start speaking".to_string(),
-            });
-        }
-
-        // Wait for speech to complete
-        loop {
-            let is_speaking: bool = msg_send![synthesizer, isSpeaking];
-            if !is_speaking {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-
-        Ok(())
+fn synthesis_failed(message: impl Into<String>) -> Error {
+    Error::SpeechSynthesisFailed {
+        message: message.into(),
     }
 }
 
-/// Get available voices for speech synthesis.
+/// Speak `text` through the default audio output and return when speech has finished.
+pub fn speech_synthesize(text: &str, options: SynthesisOptions) -> Result<()> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+
+    unsafe {
+        let utterance: Option<Retained<AnyObject>> = msg_send![
+            class!(AVSpeechUtterance),
+            speechUtteranceWithString: &*NSString::from_str(text)
+        ];
+        let utterance =
+            utterance.ok_or_else(|| synthesis_failed("Failed to create a speech utterance"))?;
+
+        if let Some(voice_id) = &options.voice {
+            let voice: Option<Retained<AnyObject>> = msg_send![
+                class!(AVSpeechSynthesisVoice),
+                voiceWithIdentifier: &*NSString::from_str(voice_id)
+            ];
+            let voice = voice.ok_or_else(|| Error::InvalidArgument {
+                message: format!("Unknown voice: {voice_id}"),
+            })?;
+            let _: () = msg_send![&utterance, setVoice: &*voice];
+        }
+        if let Some(rate) = options.rate {
+            let rate = (rate * AVSpeechUtteranceDefaultSpeechRate).clamp(
+                AVSpeechUtteranceMinimumSpeechRate,
+                AVSpeechUtteranceMaximumSpeechRate,
+            );
+            let _: () = msg_send![&utterance, setRate: rate];
+        }
+        if let Some(pitch) = options.pitch {
+            let _: () =
+                msg_send![&utterance, setPitchMultiplier: pitch.clamp(MIN_PITCH, MAX_PITCH)];
+        }
+        if let Some(volume) = options.volume {
+            let _: () = msg_send![&utterance, setVolume: volume.clamp(0.0, 1.0)];
+        }
+
+        let synthesizer: Retained<AnyObject> = msg_send![class!(AVSpeechSynthesizer), new];
+        let _: () = msg_send![&synthesizer, speakUtterance: &*utterance];
+        let is_speaking = || -> bool { msg_send![&synthesizer, isSpeaking] };
+
+        // `speaking` turns true shortly after `speakUtterance:` returns, not at once.
+        let queued_at = Instant::now();
+        while !is_speaking() {
+            if queued_at.elapsed() >= SPEECH_START_TIMEOUT {
+                return Err(synthesis_failed("Speech synthesis did not start"));
+            }
+            std::thread::sleep(SPEAKING_POLL_INTERVAL);
+        }
+        while is_speaking() {
+            std::thread::sleep(SPEAKING_POLL_INTERVAL);
+        }
+    }
+
+    Ok(())
+}
+
+/// The voices installed on the system. The default is the system voice for the user's
+/// language.
 pub fn speech_get_voices() -> Result<Vec<Voice>> {
     unsafe {
-        // Get available voice identifiers
-        let voice_ids: *mut AnyObject = msg_send![class!(NSSpeechSynthesizer), availableVoices];
+        let voices: Retained<NSArray<AnyObject>> =
+            msg_send![class!(AVSpeechSynthesisVoice), speechVoices];
+        let current_language: Retained<NSString> =
+            msg_send![class!(AVSpeechSynthesisVoice), currentLanguageCode];
+        let default_voice: Option<Retained<AnyObject>> = msg_send![
+            class!(AVSpeechSynthesisVoice),
+            voiceWithLanguage: &*current_language
+        ];
+        let default_id = default_voice.map(|voice| voice_string(&voice, VoiceString::Identifier));
 
-        if voice_ids.is_null() {
-            return Err(Error::SpeechSynthesisFailed {
-                message: "Failed to get available voices".to_string(),
-            });
-        }
+        Ok(voices
+            .iter()
+            .map(|voice| {
+                let id = voice_string(&voice, VoiceString::Identifier);
+                let quality: isize = msg_send![&voice, quality];
+                let gender: isize = msg_send![&voice, gender];
 
-        let count: usize = msg_send![voice_ids, count];
-        let mut voices = Vec::with_capacity(count);
-
-        for i in 0..count {
-            let voice_id: *mut AnyObject = msg_send![voice_ids, objectAtIndex: i];
-
-            // Get voice attributes
-            let attrs: *mut AnyObject =
-                msg_send![class!(NSSpeechSynthesizer), attributesForVoice: voice_id];
-
-            if attrs.is_null() {
-                continue;
-            }
-
-            // Get voice name
-            let name_key = NSString::from_str("VoiceName");
-            let name: *mut AnyObject = msg_send![attrs, objectForKey: &*name_key];
-            let name_str = if !name.is_null() {
-                let s: *const AnyObject = name;
-                let ns_str: &NSString = &*(s as *const NSString);
-                ns_str.to_string()
-            } else {
-                "Unknown".to_string()
-            };
-
-            // Get language
-            let lang_key = NSString::from_str("VoiceLocaleIdentifier");
-            let lang: *mut AnyObject = msg_send![attrs, objectForKey: &*lang_key];
-            let lang_str = if !lang.is_null() {
-                let s: *const AnyObject = lang;
-                let ns_str: &NSString = &*(s as *const NSString);
-                ns_str.to_string()
-            } else {
-                "en-US".to_string()
-            };
-
-            // Get voice identifier as string
-            let id_ns_str: &NSString = &*(voice_id as *const NSString);
-            let id_str = id_ns_str.to_string();
-
-            // Determine gender from voice name (heuristic)
-            let gender = if name_str.to_lowercase().contains("female")
-                || name_str.contains("Samantha")
-                || name_str.contains("Victoria")
-                || name_str.contains("Karen")
-                || name_str.contains("Fiona")
-            {
-                Some(VoiceGender::Female)
-            } else if name_str.to_lowercase().contains("male")
-                || name_str.contains("Alex")
-                || name_str.contains("Daniel")
-                || name_str.contains("Fred")
-            {
-                Some(VoiceGender::Male)
-            } else {
-                None
-            };
-
-            // Check quality (premium voices have "Premium" or "Enhanced" in identifier)
-            let quality = if id_str.contains("premium") || id_str.contains("Premium") {
-                Some(VoiceQuality::Premium)
-            } else if id_str.contains("enhanced") || id_str.contains("Enhanced") {
-                Some(VoiceQuality::Enhanced)
-            } else {
-                Some(VoiceQuality::Default)
-            };
-
-            voices.push(Voice {
-                id: id_str,
-                name: name_str,
-                language: lang_str,
-                is_default: i == 0, // First voice is typically default
-                quality,
-                gender,
-            });
-        }
-
-        Ok(voices)
+                Voice {
+                    is_default: default_id.as_deref() == Some(id.as_str()),
+                    id,
+                    name: voice_string(&voice, VoiceString::Name),
+                    language: voice_string(&voice, VoiceString::Language),
+                    quality: Some(match quality {
+                        VOICE_QUALITY_PREMIUM => VoiceQuality::Premium,
+                        VOICE_QUALITY_ENHANCED => VoiceQuality::Enhanced,
+                        _ => VoiceQuality::Default,
+                    }),
+                    gender: match gender {
+                        VOICE_GENDER_MALE => Some(VoiceGender::Male),
+                        VOICE_GENDER_FEMALE => Some(VoiceGender::Female),
+                        _ => None,
+                    },
+                }
+            })
+            .collect())
     }
 }
 
+/// Languages that have at least one installed voice.
+pub fn speech_synthesis_status() -> FeatureStatus {
+    let mut languages: Vec<String> = speech_get_voices()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|voice| voice.language)
+        .collect();
+    languages.sort();
+    languages.dedup();
+
+    if languages.is_empty() {
+        return FeatureStatus::unavailable();
+    }
+    FeatureStatus::available_on_device(false).with_languages(languages)
+}
+
+enum VoiceString {
+    Identifier,
+    Name,
+    Language,
+}
+
+unsafe fn voice_string(voice: &AnyObject, field: VoiceString) -> String {
+    let value: Retained<NSString> = match field {
+        VoiceString::Identifier => msg_send![voice, identifier],
+        VoiceString::Name => msg_send![voice, name],
+        VoiceString::Language => msg_send![voice, language],
+    };
+    value.to_string()
+}
+
 // =============================================================================
-// Vision - Text Recognition (OCR)
+// Vision
 // =============================================================================
 
-/// Recognize text in an image using VNRecognizeTextRequest.
+use objc2_core_image::{
+    CIDetector, CIDetectorAccuracy, CIDetectorAccuracyHigh, CIDetectorEyeBlink, CIDetectorSmile,
+    CIDetectorTypeFace, CIFaceFeature, CIImage,
+};
+use objc2_vision::{
+    VNBarcodeObservation, VNClassificationObservation, VNClassifyImageRequest,
+    VNDetectBarcodesRequest, VNDetectFaceLandmarksRequest, VNDetectFaceRectanglesRequest,
+    VNFaceLandmarkRegion2D, VNFaceLandmarks2D, VNFaceObservation, VNFaceObservationAccepting,
+    VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedTextObservation, VNRequest,
+    VNRequestTextRecognitionLevel,
+};
+
+/// EXIF orientation of an image stored upright.
+const ORIENTATION_UP: u32 = 1;
+
+/// Minimum overlap (intersection over union) for a Core Image face to count as the face
+/// that Vision found.
+const MIN_FACE_MATCH_OVERLAP: f64 = 0.1;
+
+const DEFAULT_MAX_CLASSIFICATIONS: u32 = 10;
+const DEFAULT_MIN_CLASSIFICATION_CONFIDENCE: f32 = 0.1;
+
+/// An encoded image and the EXIF orientation it is displayed with.
+struct LoadedImage {
+    data: Retained<NSData>,
+    image: Retained<CIImage>,
+    orientation: u32,
+}
+
+fn load_image(source: ImageSource) -> Result<LoadedImage> {
+    let bytes = match source {
+        ImageSource::Base64(data) => decode_base64(&data).ok_or(Error::InvalidImageData)?,
+        ImageSource::Bytes(bytes) => bytes,
+        ImageSource::FilePath(path) => std::fs::read(path)?,
+    };
+    let data = NSData::with_bytes(&bytes);
+    let image = unsafe { CIImage::imageWithData(&data) }.ok_or(Error::InvalidImageData)?;
+    let orientation = exif_orientation(&image);
+
+    Ok(LoadedImage {
+        data,
+        image,
+        orientation,
+    })
+}
+
+fn exif_orientation(image: &CIImage) -> u32 {
+    // The value of `kCGImagePropertyOrientation`, from ImageIO.
+    let key = NSString::from_str("Orientation");
+    unsafe { image.properties() }
+        .objectForKey(&key)
+        .and_then(|value| value.downcast::<NSNumber>().ok())
+        .map(|value| value.unsignedIntValue())
+        .filter(|orientation| (1..=8).contains(orientation))
+        .unwrap_or(ORIENTATION_UP)
+}
+
+/// Runs `request` on the upright image: given the EXIF orientation, Vision reports every
+/// coordinate relative to the image as it is displayed.
+fn perform(image: &LoadedImage, request: &VNRequest, what: &str) -> Result<()> {
+    perform_with(&request_handler(image), request, what)
+}
+
+fn request_handler(image: &LoadedImage) -> Retained<VNImageRequestHandler> {
+    let options = NSDictionary::<NSString, AnyObject>::new();
+    // `orientation` is a `CGImagePropertyOrientation` (a `uint32_t`) from objc2-image-io,
+    // which this crate does not depend on directly.
+    unsafe {
+        msg_send![
+            VNImageRequestHandler::alloc(),
+            initWithData: &*image.data,
+            orientation: image.orientation,
+            options: &*options
+        ]
+    }
+}
+
+fn perform_with(handler: &VNImageRequestHandler, request: &VNRequest, what: &str) -> Result<()> {
+    handler
+        .performRequests_error(&NSArray::from_slice(&[request]))
+        .map_err(|error| Error::ImageProcessingFailed {
+            message: format!("{what} failed: {}", error.localizedDescription()),
+        })
+}
+
+/// The results of a performed request, as `T`.
+fn observations<T: objc2::DowncastTarget>(request: &VNRequest) -> Vec<Retained<T>> {
+    unsafe { request.results() }
+        .map(|results| {
+            results
+                .iter()
+                .filter_map(|observation| observation.downcast::<T>().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Converts a Vision rectangle (normalized, bottom-left origin) to the API's normalized
+/// top-left origin.
+fn top_left_box(rect: NSRect) -> BoundingBox {
+    BoundingBox {
+        x: rect.origin.x as f32,
+        y: (1.0 - rect.origin.y - rect.size.height) as f32,
+        width: rect.size.width as f32,
+        height: rect.size.height as f32,
+    }
+}
+
+fn top_left_point(point: NSPoint) -> Point {
+    Point {
+        x: point.x as f32,
+        y: (1.0 - point.y) as f32,
+    }
+}
+
+fn degrees(radians: &NSNumber) -> f32 {
+    radians.floatValue().to_degrees()
+}
+
+// MARK: Text recognition
+
+/// Recognize text in an image using VNRecognizeTextRequest. Each block is one line.
 pub fn vision_recognize_text(
     image: ImageSource,
     options: OcrOptions,
 ) -> Result<TextRecognitionResult> {
-    let data = decode_image_source(&image)?;
+    let image = load_image(image)?;
+    let request = VNRecognizeTextRequest::new();
 
-    use objc2_vision::{
-        VNImageRequestHandler, VNRecognizeTextRequest, VNRequestTextRecognitionLevel,
-    };
+    request.setRecognitionLevel(match options.recognition_level {
+        Some(RecognitionLevel::Fast) => VNRequestTextRecognitionLevel::Fast,
+        Some(RecognitionLevel::Accurate) | None => VNRequestTextRecognitionLevel::Accurate,
+    });
+    if !options.languages.is_empty() {
+        let languages: Vec<Retained<NSString>> = options
+            .languages
+            .iter()
+            .map(|language| NSString::from_str(language))
+            .collect();
+        request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages));
+    }
 
-    unsafe {
-        // Create NSData
-        let ns_data = NSData::with_bytes(&data);
+    perform(&image, &request, "Text recognition")?;
 
-        // Create VNImageRequestHandler with empty options dictionary
-        let empty_dict = objc2_foundation::NSDictionary::new();
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &ns_data,
-            &empty_dict,
-        );
+    let blocks: Vec<TextBlock> = observations::<VNRecognizedTextObservation>(&request)
+        .iter()
+        .filter_map(|observation| {
+            let candidate = observation.topCandidates(1).firstObject()?;
+            let text = candidate.string().to_string();
+            let bounding_box = top_left_box(unsafe { observation.boundingBox() });
 
-        // Create VNRecognizeTextRequest
-        let request = VNRecognizeTextRequest::new();
-
-        // Set recognition level
-        let level = match options.recognition_level {
-            Some(RecognitionLevel::Fast) => VNRequestTextRecognitionLevel::Fast,
-            Some(RecognitionLevel::Accurate) | None => VNRequestTextRecognitionLevel::Accurate,
-        };
-        request.setRecognitionLevel(level);
-
-        // Set languages if specified
-        if !options.languages.is_empty() {
-            let languages: Vec<Retained<NSString>> = options
-                .languages
-                .iter()
-                .map(|l| NSString::from_str(l))
-                .collect();
-            let ns_array = objc2_foundation::NSArray::from_retained_slice(&languages);
-            request.setRecognitionLanguages(&ns_array);
-        }
-
-        // Perform request — upcast VNRecognizeTextRequest -> VNImageBasedRequest -> VNRequest
-        let request_as_vn: Retained<objc2_vision::VNRequest> =
-            Retained::into_super(Retained::into_super(request.clone()));
-        let requests = objc2_foundation::NSArray::from_retained_slice(&[request_as_vn]);
-
-        handler
-            .performRequests_error(&requests)
-            .map_err(|e| Error::ImageProcessingFailed {
-                message: format!("Text recognition failed: {e}"),
-            })?;
-
-        // Get results
-        let results = request
-            .results()
-            .ok_or_else(|| Error::ImageProcessingFailed {
-                message: "No results returned from request".to_string(),
-            })?;
-
-        let mut all_text = String::new();
-        let mut blocks = Vec::new();
-
-        for observation_obj in results {
-            let observation = observation_obj
-                .downcast::<objc2_vision::VNRecognizedTextObservation>()
-                .ok()
-                .ok_or_else(|| Error::ImageProcessingFailed {
-                    message: "Failed to cast result to VNRecognizedTextObservation".to_string(),
-                })?;
-
-            let candidates = observation.topCandidates(1);
-            if candidates.count() > 0 {
-                let candidate = candidates.objectAtIndex(0);
-                let text_ns: Retained<NSString> = candidate.string();
-                let text_string = text_ns.to_string();
-                let confidence = candidate.confidence();
-
-                let bbox = observation.boundingBox();
-                let width = bbox.size.width;
-                let height = bbox.size.height;
-                let x = bbox.origin.x;
-                // Vision: bottom-left origin, normalized.
-                // Tauri: top-left origin, normalized.
-                // Flip Y.
-                let y = 1.0 - bbox.origin.y - height;
-
-                let bounding_box = BoundingBox {
-                    x: x as f32,
-                    y: y as f32,
-                    width: width as f32,
-                    height: height as f32,
-                };
-
-                // VNRecognizedText doesn't expose boundingBox directly easier than observation
-                // observation is VNRecognizedTextObservation which has boundingBox
-                // But we iterating over results which IS `Retained<VNRecognizedTextObservation>`
-
-                if !all_text.is_empty() {
-                    all_text.push('\n');
-                }
-                all_text.push_str(&text_string);
-
-                blocks.push(TextBlock {
-                    text: text_string.clone(),
-                    bounding_box, // Placeholder as calculating from recognized text path is complex
-                    lines: vec![TextLine {
-                        text: text_string,
-                        bounding_box,
-                    }],
-                    confidence: Some(confidence),
-                });
-            }
-        }
-
-        Ok(TextRecognitionResult {
-            text: all_text,
-            blocks,
+            Some(TextBlock {
+                text: text.clone(),
+                bounding_box,
+                lines: vec![TextLine { text, bounding_box }],
+                confidence: Some(candidate.confidence()),
+            })
         })
-    }
-}
-
-// =============================================================================
-// Vision - Barcode Detection
-// =============================================================================
-
-/// Detect barcodes in an image using VNDetectBarcodesRequest.
-pub fn vision_detect_barcodes(
-    image: ImageSource,
-    _options: BarcodeOptions,
-) -> Result<Vec<Barcode>> {
-    let data = decode_image_source(&image)?;
-
-    use objc2_vision::{VNDetectBarcodesRequest, VNImageRequestHandler};
-
-    unsafe {
-        let ns_data = NSData::with_bytes(&data);
-
-        let empty_dict = objc2_foundation::NSDictionary::new();
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &ns_data,
-            &empty_dict,
-        );
-
-        let request = VNDetectBarcodesRequest::new();
-
-        // Upcast VNDetectBarcodesRequest -> VNImageBasedRequest -> VNRequest
-        let request_as_vn: Retained<objc2_vision::VNRequest> =
-            Retained::into_super(Retained::into_super(request.clone()));
-        let requests = objc2_foundation::NSArray::from_retained_slice(&[request_as_vn]);
-
-        handler
-            .performRequests_error(&requests)
-            .map_err(|e| Error::ImageProcessingFailed {
-                message: format!("Barcode detection failed: {e}"),
-            })?;
-
-        let results = request
-            .results()
-            .ok_or_else(|| Error::ImageProcessingFailed {
-                message: "No results returned".to_string(),
-            })?;
-
-        let mut barcodes = Vec::new();
-
-        for observation_obj in results {
-            let observation = observation_obj
-                .downcast::<objc2_vision::VNBarcodeObservation>()
-                .ok()
-                .ok_or_else(|| Error::ImageProcessingFailed {
-                    message: "Failed to cast result to VNBarcodeObservation".to_string(),
-                })?;
-
-            let payload = observation.payloadStringValue();
-            let raw_value = payload.map(|s| s.to_string()).unwrap_or_default();
-
-            // Symbology
-            let symbology = observation.symbology();
-            let symbology_str = symbology.to_string();
-
-            let format = match symbology_str.as_str() {
-                s if s.contains("QR") => BarcodeFormat::QrCode,
-                s if s.contains("EAN13") || s.contains("EAN-13") => BarcodeFormat::Ean13,
-                s if s.contains("EAN8") || s.contains("EAN-8") => BarcodeFormat::Ean8,
-                s if s.contains("Code128") => BarcodeFormat::Code128,
-                s if s.contains("Code39") => BarcodeFormat::Code39,
-                s if s.contains("Code93") => BarcodeFormat::Code93,
-                s if s.contains("Codabar") => BarcodeFormat::Codabar,
-                s if s.contains("ITF") || s.contains("I2of5") => BarcodeFormat::Itf,
-                s if s.contains("UPCE") => BarcodeFormat::UpcE,
-                s if s.contains("PDF417") => BarcodeFormat::Pdf417,
-                s if s.contains("Aztec") => BarcodeFormat::Aztec,
-                s if s.contains("DataMatrix") => BarcodeFormat::DataMatrix,
-                _ => BarcodeFormat::QrCode, // Default
-            };
-
-            let bbox = observation.boundingBox();
-            // Vision: bottom-left origin, normalized.
-            // Tauri: top-left origin, normalized.
-            // Flip Y.
-            let width = bbox.size.width;
-            let height = bbox.size.height;
-            let x = bbox.origin.x;
-            // y = 1 - origin_y - height
-            let y = 1.0 - bbox.origin.y - height;
-
-            let bounding_box = BoundingBox {
-                x: x as f32,
-                y: y as f32,
-                width: width as f32,
-                height: height as f32,
-            };
-
-            barcodes.push(Barcode {
-                format,
-                raw_value,
-                bounding_box,
-                parsed_data: None,
-            });
-        }
-
-        Ok(barcodes)
-    }
-}
-
-// =============================================================================
-// Vision - Face Detection
-// =============================================================================
-
-/// Detect faces using CoreImage (CIDetector) for attributes support.
-fn detect_faces_ci(data: &[u8], options: FaceOptions) -> Result<Vec<Face>> {
-    use objc2_core_image::{CIDetector, CIFaceFeature, CIImage};
-
-    unsafe {
-        let ns_data = NSData::with_bytes(data);
-
-        // Wrap execution in objc2::exception::catch for maximum safety
-        let result = objc2::exception::catch(|| {
-            let ci_image =
-                CIImage::imageWithData(&ns_data).ok_or_else(|| Error::ImageProcessingFailed {
-                    message: "Failed to create CIImage".to_string(),
-                })?;
-
-            // Get image extent
-            let extent = ci_image.extent();
-            let image_width = extent.size.width as f32;
-            let image_height = extent.size.height as f32;
-
-            // Create CIDetector
-            let type_face = NSString::from_str("CIDetectorTypeFace");
-            let accuracy_key = NSString::from_str("CIDetectorAccuracy");
-            let accuracy_high = NSString::from_str("CIDetectorAccuracyHigh");
-
-            let keys = [&*accuracy_key];
-            let accuracy_high_any: Retained<AnyObject> =
-                Retained::into_super(Retained::into_super(accuracy_high));
-            let objs = [&*accuracy_high_any];
-            let opts = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &objs);
-
-            let detector = CIDetector::detectorOfType_context_options(
-                &type_face,
-                None, // No context
-                Some(&*opts),
-            )
-            .ok_or_else(|| Error::ImageProcessingFailed {
-                message: "Failed to create CIDetector".to_string(),
-            })?;
-
-            // Detect features
-            let smile_key = NSString::from_str("CIDetectorSmile");
-            let blink_key = NSString::from_str("CIDetectorEyeBlink");
-            let orientation_key = NSString::from_str("CIDetectorImageOrientation");
-
-            // Orientation 1 is standard (TopLeft)
-            let orientation_val = NSNumber::numberWithInt(1);
-
-            let mut feat_keys = vec![orientation_key];
-            // NSNumber -> NSValue -> NSObject -> AnyObject
-            let mut feat_objs: Vec<Retained<AnyObject>> = vec![Retained::into_super(
-                Retained::into_super(Retained::into_super(orientation_val)),
-            )];
-
-            let true_val = NSNumber::numberWithBool(true);
-
-            if options.classify_attributes {
-                feat_keys.push(smile_key);
-                feat_objs.push(Retained::into_super(Retained::into_super(
-                    Retained::into_super(true_val.clone()),
-                )));
-                feat_keys.push(blink_key);
-                feat_objs.push(Retained::into_super(Retained::into_super(
-                    Retained::into_super(true_val),
-                )));
-            }
-
-            let feat_keys_ref: Vec<&NSString> = feat_keys.iter().map(|k| &**k).collect();
-            let feat_objs_ref: Vec<&AnyObject> = feat_objs.iter().map(|o| &**o).collect();
-
-            let feat_opts =
-                NSDictionary::<NSString, AnyObject>::from_slices(&feat_keys_ref, &feat_objs_ref);
-
-            let features = detector.featuresInImage_options(&ci_image, Some(&feat_opts));
-            let mut faces = Vec::new();
-
-            for i in 0..features.count() {
-                let feature_obj = features.objectAtIndex(i);
-
-                // Downcast to CIFaceFeature
-                let feature = feature_obj.downcast::<CIFaceFeature>().map_err(|_| {
-                    Error::ImageProcessingFailed {
-                        message: "Failed to cast feature to CIFaceFeature".to_string(),
-                    }
-                })?;
-
-                // Bounds
-                let bounds = feature.bounds();
-
-                // Normalize bounds (CI coordinates are bottom-left)
-                // Vision/Tauri expects top-left origin, normalized 0-1
-                let x = bounds.origin.x as f32 / image_width;
-                let w = bounds.size.width as f32 / image_width;
-                let h = bounds.size.height as f32 / image_height;
-                // Flip Y: (height - y - h) / height
-                let y = (image_height - (bounds.origin.y as f32 + bounds.size.height as f32))
-                    / image_height;
-
-                let bounding_box = BoundingBox {
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                };
-
-                // Attributes
-                let attributes = if options.classify_attributes {
-                    let has_smile = feature.hasSmile();
-                    let left_closed = feature.leftEyeClosed();
-                    let right_closed = feature.rightEyeClosed();
-
-                    Some(crate::models::FaceAttributes {
-                        smiling_probability: Some(if has_smile { 1.0 } else { 0.0 }),
-                        left_eye_open_probability: Some(if left_closed { 0.0 } else { 1.0 }),
-                        right_eye_open_probability: Some(if right_closed { 0.0 } else { 1.0 }),
-                    })
-                } else {
-                    None
-                };
-
-                // Angle
-                let angle = if feature.hasFaceAngle() {
-                    feature.faceAngle()
-                } else {
-                    0.0
-                };
-
-                // Landmarks
-                let landmarks = if options.detect_landmarks {
-                    let left_eye = if feature.hasLeftEyePosition() {
-                        let p = feature.leftEyePosition();
-                        Some(Point {
-                            x: p.x as f32 / image_width,
-                            y: (image_height - p.y as f32) / image_height,
-                        })
-                    } else {
-                        None
-                    };
-
-                    let right_eye = if feature.hasRightEyePosition() {
-                        let p = feature.rightEyePosition();
-                        Some(Point {
-                            x: p.x as f32 / image_width,
-                            y: (image_height - p.y as f32) / image_height,
-                        })
-                    } else {
-                        None
-                    };
-
-                    let mouth = if feature.hasMouthPosition() {
-                        let p = feature.mouthPosition();
-                        Some(Point {
-                            x: p.x as f32 / image_width,
-                            y: (image_height - p.y as f32) / image_height,
-                        })
-                    } else {
-                        None
-                    };
-
-                    Some(FaceLandmarks {
-                        left_eye,
-                        right_eye,
-                        nose: None,
-                        mouth_left: mouth,
-                        mouth_right: None,
-                    })
-                } else {
-                    None
-                };
-
-                faces.push(Face {
-                    bounding_box,
-                    landmarks,
-                    attributes,
-                    roll_angle: Some(angle),
-                    yaw_angle: None,
-                });
-            }
-
-            Ok(faces)
-        });
-
-        match result {
-            Ok(res) => res,
-            Err(exception) => Err(Error::ImageProcessingFailed {
-                message: format!("Objective-C exception during face detection: {exception:?}"),
-            }),
-        }
-    }
-}
-
-/// Detect faces in an image using VNDetectFaceRectanglesRequest or CIDetector.
-pub fn vision_detect_faces(image: ImageSource, options: FaceOptions) -> Result<Vec<Face>> {
-    let data = decode_image_source(&image)?;
-
-    // Use CIDetector if attributes are requested, as Vision framework doesn't support
-    // smile/blink detection in the standard request.
-    if options.classify_attributes {
-        // We still use msg_send for CoreImage as objc2-core-image might not be full featured yet
-        // or we need to switch context. But let's check imports.
-        // Actually implementing performRequests_error handles the crash by catching the exception automatically in objc2.
-        return detect_faces_ci_safe(&data, options);
-    }
-
-    use objc2_vision::{
-        VNDetectFaceLandmarksRequest, VNDetectFaceRectanglesRequest, VNImageRequestHandler,
-    };
-
-    unsafe {
-        let ns_data = NSData::with_bytes(&data);
-        let empty_dict = objc2_foundation::NSDictionary::new();
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &ns_data,
-            &empty_dict,
-        );
-
-        // We use either Landmarks request or Rectangles request.
-        // Both inherit from VNImageBasedRequest -> VNRequest.
-        // We need to store them as generic retained request to put in array.
-
-        // However, they return different result types (VNFaceObservation).
-
-        let request: Retained<objc2_vision::VNRequest>;
-
-        let landmarks_req;
-        let rects_req;
-
-        if options.detect_landmarks {
-            landmarks_req = VNDetectFaceLandmarksRequest::new();
-            request = Retained::into_super(Retained::into_super(landmarks_req.clone()));
-        } else {
-            rects_req = VNDetectFaceRectanglesRequest::new();
-            request = Retained::into_super(Retained::into_super(rects_req.clone()));
-        }
-
-        let requests =
-            objc2_foundation::NSArray::from_retained_slice(std::slice::from_ref(&request));
-
-        handler
-            .performRequests_error(&requests)
-            .map_err(|e| Error::ImageProcessingFailed {
-                message: format!("Face detection failed: {e}"),
-            })?;
-
-        // Retrieve results from the specific request objects we created
-        // We need to downcast or just access the original variables if we kept them.
-        // Since we moved them or cloned them...
-        // Actually, 'results' is a method on VNRequest.
-
-        let results = request
-            .results()
-            .ok_or_else(|| Error::ImageProcessingFailed {
-                message: "No results returned".to_string(),
-            })?;
-
-        let mut faces = Vec::new();
-
-        for observation_obj in results {
-            // Downcast to VNFaceObservation
-            let observation = observation_obj
-                .downcast::<objc2_vision::VNFaceObservation>()
-                .ok()
-                .ok_or_else(|| Error::ImageProcessingFailed {
-                    message: "Failed to cast result to VNFaceObservation".to_string(),
-                })?;
-
-            let bbox = observation.boundingBox();
-            let width = bbox.size.width;
-            let height = bbox.size.height;
-            let x = bbox.origin.x;
-            let y = 1.0 - bbox.origin.y - height;
-
-            let bounding_box = BoundingBox {
-                x: x as f32,
-                y: y as f32,
-                width: width as f32,
-                height: height as f32,
-            };
-
-            let roll_angle = observation
-                .roll()
-                .map(|n| n.doubleValue() as f32 * 180.0 / std::f32::consts::PI);
-            let yaw_angle = observation
-                .yaw()
-                .map(|n| n.doubleValue() as f32 * 180.0 / std::f32::consts::PI);
-
-            let landmarks = if options.detect_landmarks {
-                observation
-                    .landmarks()
-                    .map(|lm| extract_face_landmarks(&lm))
-            } else {
-                None
-            };
-
-            faces.push(Face {
-                bounding_box,
-                landmarks,
-                attributes: None,
-                roll_angle,
-                yaw_angle,
-            });
-        }
-
-        Ok(faces)
-    }
-}
-
-/// Extract face landmark points from VNFaceLandmarks2D into our FaceLandmarks model.
-/// Computes the centroid of each region's normalized points for single-point fields.
-fn extract_face_landmarks(lm: &objc2_vision::VNFaceLandmarks2D) -> FaceLandmarks {
-    unsafe {
-        let left_eye = region_centroid(lm.leftEye().as_deref());
-        let right_eye = region_centroid(lm.rightEye().as_deref());
-        let nose = region_centroid(lm.nose().as_deref());
-
-        // For mouth corners, get the leftmost and rightmost points of outer lips
-        let (mouth_left, mouth_right) = outer_lip_corners(lm.outerLips().as_deref());
-
-        FaceLandmarks {
-            left_eye,
-            right_eye,
-            nose,
-            mouth_left,
-            mouth_right,
-        }
-    }
-}
-
-/// Compute the centroid of a VNFaceLandmarkRegion2D's normalized points.
-unsafe fn region_centroid(region: Option<&objc2_vision::VNFaceLandmarkRegion2D>) -> Option<Point> {
-    let region = region?;
-    let count = region.pointCount();
-    if count == 0 {
-        return None;
-    }
-    let points = region.normalizedPoints();
-    let mut sum_x: f64 = 0.0;
-    let mut sum_y: f64 = 0.0;
-    for i in 0..count {
-        let p = *points.add(i);
-        sum_x += p.x;
-        sum_y += p.y;
-    }
-    Some(Point {
-        x: (sum_x / count as f64) as f32,
-        y: (sum_y / count as f64) as f32,
+        .collect();
+
+    Ok(TextRecognitionResult {
+        text: blocks
+            .iter()
+            .map(|block| block.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        blocks,
     })
 }
 
-/// Extract leftmost and rightmost points from the outer lips region as mouth corners.
-unsafe fn outer_lip_corners(
-    region: Option<&objc2_vision::VNFaceLandmarkRegion2D>,
-) -> (Option<Point>, Option<Point>) {
-    let Some(region) = region else {
-        return (None, None);
-    };
-    let count = region.pointCount();
-    if count == 0 {
-        return (None, None);
-    }
-    let points = region.normalizedPoints();
+/// Languages that text recognition supports at the accurate level.
+pub fn text_recognition_status() -> FeatureStatus {
+    let request = VNRecognizeTextRequest::new();
+    let languages = unsafe { request.supportedRecognitionLanguagesAndReturnError() }
+        .map(|languages| {
+            languages
+                .iter()
+                .map(|language| language.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
 
-    let mut min_x = f64::MAX;
-    let mut max_x = f64::MIN;
-    let mut left_point = *points;
-    let mut right_point = *points;
+    FeatureStatus::available_on_device(false).with_languages(languages)
+}
 
-    for i in 0..count {
-        let p = *points.add(i);
-        if p.x < min_x {
-            min_x = p.x;
-            left_point = p;
-        }
-        if p.x > max_x {
-            max_x = p.x;
-            right_point = p;
-        }
-    }
+// MARK: Barcodes
 
+/// Vision symbology names and the format each one is reported as. Variants of a format
+/// (micro, checksum and full-ASCII forms) are reported as that format, like iOS.
+const BARCODE_SYMBOLOGIES: &[(&str, BarcodeFormat)] = &[
+    ("VNBarcodeSymbologyAztec", BarcodeFormat::Aztec),
+    ("VNBarcodeSymbologyCodabar", BarcodeFormat::Codabar),
+    ("VNBarcodeSymbologyCode39", BarcodeFormat::Code39),
+    ("VNBarcodeSymbologyCode39Checksum", BarcodeFormat::Code39),
+    ("VNBarcodeSymbologyCode39FullASCII", BarcodeFormat::Code39),
     (
-        Some(Point {
-            x: left_point.x as f32,
-            y: left_point.y as f32,
-        }),
-        Some(Point {
-            x: right_point.x as f32,
-            y: right_point.y as f32,
-        }),
-    )
-}
+        "VNBarcodeSymbologyCode39FullASCIIChecksum",
+        BarcodeFormat::Code39,
+    ),
+    ("VNBarcodeSymbologyCode93", BarcodeFormat::Code93),
+    ("VNBarcodeSymbologyCode93i", BarcodeFormat::Code93),
+    ("VNBarcodeSymbologyCode128", BarcodeFormat::Code128),
+    ("VNBarcodeSymbologyDataMatrix", BarcodeFormat::DataMatrix),
+    ("VNBarcodeSymbologyEAN8", BarcodeFormat::Ean8),
+    ("VNBarcodeSymbologyEAN13", BarcodeFormat::Ean13),
+    ("VNBarcodeSymbologyI2of5", BarcodeFormat::Itf),
+    ("VNBarcodeSymbologyI2of5Checksum", BarcodeFormat::Itf),
+    ("VNBarcodeSymbologyITF14", BarcodeFormat::Itf),
+    ("VNBarcodeSymbologyPDF417", BarcodeFormat::Pdf417),
+    ("VNBarcodeSymbologyMicroPDF417", BarcodeFormat::Pdf417),
+    ("VNBarcodeSymbologyQR", BarcodeFormat::QrCode),
+    ("VNBarcodeSymbologyMicroQR", BarcodeFormat::QrCode),
+    ("VNBarcodeSymbologyUPCE", BarcodeFormat::UpcE),
+];
 
-/// Helper for CIDetector using objc2 catch_unwind capability implicitly via proper bindings?
-/// No, objc2 msg_send! doesn't catch exceptions by default unless configured.
-/// But using manual exception handling with `objc2::exception::catch`.
-fn detect_faces_ci_safe(data: &[u8], options: FaceOptions) -> Result<Vec<Face>> {
-    let result = std::panic::catch_unwind(|| detect_faces_ci(data, options));
+/// The format and value for a Vision barcode. Vision reports UPC-A as EAN-13 with a
+/// leading 0; such a code is by definition UPC-A, so it is reported as UPC-A with the
+/// 12-digit value.
+fn barcode_format_and_value(symbology: &str, payload: String) -> (BarcodeFormat, String) {
+    let format = BARCODE_SYMBOLOGIES
+        .iter()
+        .find(|(name, _)| *name == symbology)
+        .map_or(BarcodeFormat::Unknown, |(_, format)| *format);
 
-    match result {
-        Ok(r) => r,
-        Err(_) => Err(Error::ImageProcessingFailed {
-            message: "Crash during CoreImage face detection".to_string(),
-        }),
+    match payload.strip_prefix('0') {
+        Some(upc) if format == BarcodeFormat::Ean13 && payload.len() == 13 => {
+            (BarcodeFormat::UpcA, upc.to_string())
+        }
+        _ => (format, payload),
     }
 }
 
-// =============================================================================
-// Vision - Image Classification
-// =============================================================================
+/// The Vision symbologies that can produce `format`.
+fn barcode_symbologies(format: BarcodeFormat) -> impl Iterator<Item = &'static str> {
+    let produced_as = if format == BarcodeFormat::UpcA {
+        BarcodeFormat::Ean13
+    } else {
+        format
+    };
+    BARCODE_SYMBOLOGIES
+        .iter()
+        .filter(move |(_, candidate)| *candidate == produced_as)
+        .map(|(name, _)| *name)
+}
 
-/// Classify an image using VNClassifyImageRequest.
+/// Detect barcodes in an image using VNDetectBarcodesRequest.
+///
+/// `parsed_data` is always `None`: Vision decodes the payload text but does not interpret
+/// it (as a URL, contact or Wi-Fi network, for example).
+pub fn vision_detect_barcodes(image: ImageSource, options: BarcodeOptions) -> Result<Vec<Barcode>> {
+    let image = load_image(image)?;
+    let request = unsafe { VNDetectBarcodesRequest::new() };
+
+    if !options.formats.is_empty() {
+        // Setting a symbology this OS does not support makes the request fail.
+        let supported: Vec<String> = unsafe { request.supportedSymbologiesAndReturnError() }
+            .map(|symbologies| symbologies.iter().map(|name| name.to_string()).collect())
+            .unwrap_or_default();
+        let symbologies: Vec<Retained<NSString>> = options
+            .formats
+            .iter()
+            .flat_map(|format| barcode_symbologies(*format))
+            .filter(|name| supported.iter().any(|supported| supported == name))
+            .map(NSString::from_str)
+            .collect();
+
+        if !symbologies.is_empty() {
+            unsafe { request.setSymbologies(&NSArray::from_retained_slice(&symbologies)) };
+        }
+    }
+
+    perform(&image, &request, "Barcode detection")?;
+
+    Ok(observations::<VNBarcodeObservation>(&request)
+        .iter()
+        .filter_map(|observation| {
+            let symbology = unsafe { observation.symbology() }.to_string();
+            let payload = unsafe { observation.payloadStringValue() }
+                .map(|payload| payload.to_string())
+                .unwrap_or_default();
+            let (format, raw_value) = barcode_format_and_value(&symbology, payload);
+
+            (options.formats.is_empty() || options.formats.contains(&format)).then(|| Barcode {
+                format,
+                raw_value,
+                bounding_box: top_left_box(unsafe { observation.boundingBox() }),
+                parsed_data: None,
+            })
+        })
+        .collect())
+}
+
+// MARK: Faces
+
+/// Detect faces with Vision. Smile and eye state come from Core Image, because Vision has
+/// no classifier for them, and are matched to Vision's faces by overlap.
+pub fn vision_detect_faces(image: ImageSource, options: FaceOptions) -> Result<Vec<Face>> {
+    let image = load_image(image)?;
+    let handler = request_handler(&image);
+    let rectangles = unsafe { VNDetectFaceRectanglesRequest::new() };
+    perform_with(&handler, &rectangles, "Face detection")?;
+
+    let mut faces = observations::<VNFaceObservation>(&rectangles);
+    if options.detect_landmarks && !faces.is_empty() {
+        // A landmarks request that finds the faces itself reports a roll and yaw of 0, so
+        // it gets the faces, with their pose, from the rectangles request.
+        let landmarks = unsafe { VNDetectFaceLandmarksRequest::new() };
+        unsafe { landmarks.setInputFaceObservations(Some(&NSArray::from_retained_slice(&faces))) };
+        perform_with(&handler, &landmarks, "Face landmark detection")?;
+        faces = observations::<VNFaceObservation>(&landmarks);
+    }
+    let attribute_candidates = if options.classify_attributes && !faces.is_empty() {
+        face_attributes(&image)
+    } else {
+        vec![]
+    };
+
+    Ok(faces
+        .iter()
+        .map(|observation| {
+            let face_box = unsafe { observation.boundingBox() };
+
+            Face {
+                bounding_box: top_left_box(face_box),
+                landmarks: options
+                    .detect_landmarks
+                    .then(|| unsafe { observation.landmarks() })
+                    .flatten()
+                    .map(|landmarks| face_landmarks(&landmarks, face_box)),
+                attributes: options
+                    .classify_attributes
+                    .then(|| matching_attributes(face_box, &attribute_candidates))
+                    .flatten(),
+                roll_angle: unsafe { observation.roll() }.map(|roll| degrees(&roll)),
+                yaw_angle: unsafe { observation.yaw() }.map(|yaw| degrees(&yaw)),
+            }
+        })
+        .collect())
+}
+
+/// Landmark points converted from Vision's face-box space to the whole image (still
+/// bottom-left origin).
+fn image_points(
+    region: Option<Retained<VNFaceLandmarkRegion2D>>,
+    face_box: NSRect,
+) -> Vec<NSPoint> {
+    let Some(region) = region else {
+        return vec![];
+    };
+    let count = unsafe { region.pointCount() };
+    let points = unsafe { region.normalizedPoints() };
+    if count == 0 || points.is_null() {
+        return vec![];
+    }
+
+    unsafe { std::slice::from_raw_parts(points, count) }
+        .iter()
+        .map(|point| NSPoint {
+            x: face_box.origin.x + point.x * face_box.size.width,
+            y: face_box.origin.y + point.y * face_box.size.height,
+        })
+        .collect()
+}
+
+fn centroid(points: &[NSPoint]) -> Option<NSPoint> {
+    if points.is_empty() {
+        return None;
+    }
+    let count = points.len() as f64;
+    let (x, y) = points.iter().fold((0.0, 0.0), |memo, point| {
+        (memo.0 + point.x, memo.1 + point.y)
+    });
+    Some(NSPoint {
+        x: x / count,
+        y: y / count,
+    })
+}
+
+fn face_landmarks(landmarks: &VNFaceLandmarks2D, face_box: NSRect) -> FaceLandmarks {
+    let region_centre = |region| centroid(&image_points(region, face_box));
+    let (left_eye, right_eye, nose, lips) = unsafe {
+        (
+            region_centre(landmarks.leftPupil()).or_else(|| region_centre(landmarks.leftEye())),
+            region_centre(landmarks.rightPupil()).or_else(|| region_centre(landmarks.rightEye())),
+            region_centre(landmarks.nose()),
+            image_points(landmarks.outerLips(), face_box),
+        )
+    };
+    let leftmost = lips.iter().min_by(|a, b| a.x.total_cmp(&b.x));
+    let rightmost = lips.iter().max_by(|a, b| a.x.total_cmp(&b.x));
+
+    FaceLandmarks {
+        left_eye: left_eye.map(top_left_point),
+        right_eye: right_eye.map(top_left_point),
+        nose: nose.map(top_left_point),
+        mouth_left: leftmost.copied().map(top_left_point),
+        mouth_right: rightmost.copied().map(top_left_point),
+    }
+}
+
+/// A face found by Core Image, with its bounds normalized like Vision's (bottom-left
+/// origin, relative to the upright image).
+struct FaceAttributeCandidate {
+    bounds: NSRect,
+    attributes: FaceAttributes,
+}
+
+/// Core Image reports yes/no flags, which are returned as probabilities of 0 or 1.
+fn face_attributes(image: &LoadedImage) -> Vec<FaceAttributeCandidate> {
+    unsafe {
+        let upright = image
+            .image
+            .imageByApplyingOrientation(image.orientation as i32);
+        let extent = upright.extent();
+        if extent.size.width <= 0.0 || extent.size.height <= 0.0 {
+            return vec![];
+        }
+
+        let accuracy: &AnyObject = CIDetectorAccuracyHigh;
+        let detector_options =
+            NSDictionary::<NSString, AnyObject>::from_slices(&[CIDetectorAccuracy], &[accuracy]);
+        let Some(detector) = CIDetector::detectorOfType_context_options(
+            CIDetectorTypeFace,
+            None,
+            Some(&detector_options),
+        ) else {
+            return vec![];
+        };
+
+        let enabled = NSNumber::numberWithBool(true);
+        let feature_options = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[CIDetectorSmile, CIDetectorEyeBlink],
+            &[&*enabled, &*enabled],
+        );
+
+        detector
+            .featuresInImage_options(&upright, Some(&feature_options))
+            .iter()
+            .filter_map(|feature| feature.downcast::<CIFaceFeature>().ok())
+            .map(|face| {
+                let bounds = face.bounds();
+                FaceAttributeCandidate {
+                    bounds: NSRect::new(
+                        NSPoint {
+                            x: (bounds.origin.x - extent.origin.x) / extent.size.width,
+                            y: (bounds.origin.y - extent.origin.y) / extent.size.height,
+                        },
+                        objc2_foundation::NSSize {
+                            width: bounds.size.width / extent.size.width,
+                            height: bounds.size.height / extent.size.height,
+                        },
+                    ),
+                    attributes: FaceAttributes {
+                        smiling_probability: Some(if face.hasSmile() { 1.0 } else { 0.0 }),
+                        left_eye_open_probability: Some(if face.leftEyeClosed() {
+                            0.0
+                        } else {
+                            1.0
+                        }),
+                        right_eye_open_probability: Some(if face.rightEyeClosed() {
+                            0.0
+                        } else {
+                            1.0
+                        }),
+                    },
+                }
+            })
+            .collect()
+    }
+}
+
+/// Intersection over union of two rectangles.
+fn overlap(a: NSRect, b: NSRect) -> f64 {
+    let width =
+        (a.origin.x + a.size.width).min(b.origin.x + b.size.width) - a.origin.x.max(b.origin.x);
+    let height =
+        (a.origin.y + a.size.height).min(b.origin.y + b.size.height) - a.origin.y.max(b.origin.y);
+    if width <= 0.0 || height <= 0.0 {
+        return 0.0;
+    }
+
+    let intersection = width * height;
+    let union = a.size.width * a.size.height + b.size.width * b.size.height - intersection;
+    if union > 0.0 {
+        intersection / union
+    } else {
+        0.0
+    }
+}
+
+fn matching_attributes(
+    face_box: NSRect,
+    candidates: &[FaceAttributeCandidate],
+) -> Option<FaceAttributes> {
+    candidates
+        .iter()
+        .map(|candidate| (overlap(candidate.bounds, face_box), candidate))
+        .filter(|(score, _)| *score >= MIN_FACE_MATCH_OVERLAP)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, candidate)| candidate.attributes.clone())
+}
+
+// MARK: Classification
+
+/// Classify an image using VNClassifyImageRequest. Returns the most confident labels
+/// first.
 pub fn vision_classify_image(
     image: ImageSource,
     options: ClassificationOptions,
 ) -> Result<Vec<Classification>> {
-    let data = decode_image_source(&image)?;
+    let image = load_image(image)?;
+    let request = unsafe { VNClassifyImageRequest::new() };
 
-    use objc2_vision::{VNClassifyImageRequest, VNImageRequestHandler};
+    perform(&image, &request, "Image classification")?;
 
-    unsafe {
-        let ns_data = NSData::with_bytes(&data);
+    let min_confidence = options
+        .min_confidence
+        .unwrap_or(DEFAULT_MIN_CLASSIFICATION_CONFIDENCE);
+    let max_results = options.max_results.unwrap_or(DEFAULT_MAX_CLASSIFICATIONS) as usize;
+    let mut classifications: Vec<Classification> =
+        observations::<VNClassificationObservation>(&request)
+            .iter()
+            .map(|observation| Classification {
+                identifier: unsafe { observation.identifier() }.to_string(),
+                confidence: unsafe { observation.confidence() },
+            })
+            .filter(|classification| classification.confidence >= min_confidence)
+            .collect();
 
-        let empty_dict = objc2_foundation::NSDictionary::new();
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &ns_data,
-            &empty_dict,
+    classifications.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+    classifications.truncate(max_results);
+
+    Ok(classifications)
+}
+
+#[cfg(test)]
+mod vision_tests {
+    use super::*;
+
+    #[test]
+    fn barcode_formats_follow_the_ios_mapping() {
+        assert_eq!(
+            barcode_format_and_value("VNBarcodeSymbologyEAN13", "0036000291452".to_string()),
+            (BarcodeFormat::UpcA, "036000291452".to_string())
         );
-
-        let request = VNClassifyImageRequest::new();
-
-        // Upcast VNClassifyImageRequest -> VNImageBasedRequest -> VNRequest
-        let request_as_vn: Retained<objc2_vision::VNRequest> =
-            Retained::into_super(Retained::into_super(request.clone()));
-        let requests = objc2_foundation::NSArray::from_retained_slice(&[request_as_vn]);
-
-        handler
-            .performRequests_error(&requests)
-            .map_err(|e| Error::ImageProcessingFailed {
-                message: format!("Image classification failed: {e}"),
-            })?;
-
-        let results = request
-            .results()
-            .ok_or_else(|| Error::ImageProcessingFailed {
-                message: "No results returned".to_string(),
-            })?;
-
-        let max_results = options.max_results.unwrap_or(10) as usize;
-        let min_confidence = options.min_confidence.unwrap_or(0.0);
-
-        let mut classifications = Vec::new();
-
-        for observation_obj in results {
-            let observation = observation_obj
-                .downcast::<objc2_vision::VNClassificationObservation>()
-                .ok()
-                .ok_or_else(|| Error::ImageProcessingFailed {
-                    message: "Failed to cast result to VNClassificationObservation".to_string(),
-                })?;
-
-            let identifier = observation.identifier().to_string();
-            let confidence = observation.confidence();
-
-            if confidence >= min_confidence {
-                classifications.push(Classification {
-                    identifier,
-                    confidence,
-                });
-            }
-
-            if classifications.len() >= max_results {
-                break;
-            }
-        }
-
-        // Sort by confidence descending
-        classifications.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        Ok(classifications)
+        assert_eq!(
+            barcode_format_and_value("VNBarcodeSymbologyEAN13", "4006381333931".to_string()),
+            (BarcodeFormat::Ean13, "4006381333931".to_string())
+        );
+        assert_eq!(
+            barcode_format_and_value("VNBarcodeSymbologyGS1DataBar", "0101234".to_string()).0,
+            BarcodeFormat::Unknown
+        );
     }
 }
 

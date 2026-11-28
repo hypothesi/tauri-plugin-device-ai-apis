@@ -63,10 +63,10 @@ mod capabilities;
 mod error;
 mod models;
 #[cfg(any(target_os = "macos", test))]
-pub mod speech_live_ctrl;
+mod speech_live_ctrl;
 
 #[cfg(target_os = "macos")]
-pub mod macos;
+mod macos;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -185,11 +185,39 @@ pub struct Speech<'a>(&'a DeviceAi);
 impl Speech<'_> {
     /// Perform one-shot speech recognition.
     ///
-    /// Converts audio to text. On macOS the audio source can be the microphone, a file path,
-    /// base64 data, or bytes, and microphone use requires permission. On Windows only the
-    /// microphone is supported, and a file, base64, or bytes source returns
-    /// [`Error::FeatureNotAvailable`]. Windows uses Microsoft's online dictation service, so
-    /// it needs the "Online speech recognition" privacy setting as well as microphone access.
+    /// Converts audio to text. On Windows only the microphone is supported, and a file,
+    /// base64, or bytes source returns [`Error::FeatureNotAvailable`]. Windows uses
+    /// Microsoft's online dictation service, so it needs the "Online speech recognition"
+    /// privacy setting as well as microphone access.
+    ///
+    /// On macOS the audio source can be the microphone, a file path, base64 data, or bytes.
+    /// `language` defaults to the user's language. The call blocks until the recognizer
+    /// returns, and can be made from any thread, including the main thread of a process
+    /// without a run loop.
+    ///
+    /// * A file is recognized as a whole; in-memory audio is written to a temporary file
+    ///   whose extension matches its format (WAV, AIFF, CAF, FLAC, M4A or MP3), which is
+    ///   deleted afterwards. The result carries up to three alternative transcriptions.
+    /// * The microphone listens until the speaker pauses (1.2 s), with a 30 s cap per
+    ///   utterance. With `continuous`, it keeps listening for further utterances until one
+    ///   hears no speech for 8 s, and returns them joined. Only one microphone recognition
+    ///   can run at a time; a second one fails with [`Error::SpeechRecognitionFailed`].
+    ///
+    /// Errors: [`Error::PermissionDenied`], or [`Error::PermissionRequired`] when the
+    /// prompt was not answered or cannot be shown, with `permission` set to
+    /// `"speech_recognition"` or `"microphone"`. macOS only shows the prompt to an app
+    /// whose Info.plist has `NSSpeechRecognitionUsageDescription` (and
+    /// `NSMicrophoneUsageDescription` for the microphone), and terminates any other process
+    /// that asks, so without the key this returns the error instead of asking. Other
+    /// errors: [`Error::LanguageNotSupported`]; [`Error::NoSpeechDetected`];
+    /// [`Error::FeatureNotAvailable`] when the recognizer is unavailable or there is no
+    /// audio input device; [`Error::Io`] for an unreadable file; [`Error::InvalidArgument`]
+    /// for invalid base64.
+    ///
+    /// Speech runs on-device when
+    /// [`Capabilities::speech_recognition`](crate::Capabilities)`.on_device` is true for
+    /// the language, but this crate does not require it, so Speech may still send audio to
+    /// Apple's servers.
     ///
     /// # Example
     ///
@@ -226,28 +254,74 @@ impl Speech<'_> {
         }
     }
 
-    /// Start streaming speech recognition.
+    /// Start listening to the microphone without receiving transcripts as they arrive.
     ///
-    /// Returns a session ID that can be used to stop the session. Implemented on macOS only;
-    /// other targets return [`Error::FeatureNotAvailable`].
+    /// The same as [`start_recognition_with`](Self::start_recognition_with) with a callback
+    /// that ignores every transcript; call [`stop_recognition`](Self::stop_recognition) for
+    /// the result.
     pub fn start_recognition(&self, options: RecognitionOptions) -> Result<SpeechSessionId> {
+        self.start_recognition_with(options, |_| {})
+    }
+
+    /// Start streaming speech recognition from the microphone.
+    ///
+    /// Returns once the microphone is listening (after any permission prompt), with a
+    /// session ID for [`stop_recognition`](Self::stop_recognition). `on_transcript` runs on
+    /// a background thread for each final transcript, and for each partial transcript when
+    /// `options.interim_results` is true. Only the microphone is supported; another audio
+    /// source returns [`Error::InvalidArgument`].
+    ///
+    /// The session follows the microphone rules of [`recognize`](Self::recognize),
+    /// including `continuous`, and ends by itself on silence, no speech, or an error. When
+    /// it ends with an error, `on_transcript` receives an empty final transcript, and
+    /// [`stop_recognition`](Self::stop_recognition) returns the error. Implemented on macOS
+    /// only; other targets return [`Error::FeatureNotAvailable`].
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use device_ai::{DeviceAi, RecognitionOptions};
+    ///
+    /// fn main() -> device_ai::Result<()> {
+    ///     let ai = DeviceAi::new();
+    ///     let session_id = ai.speech().start_recognition_with(
+    ///         RecognitionOptions::new().interim_results(true),
+    ///         |event| println!("{} (final: {})", event.text, event.is_final),
+    ///     )?;
+    ///
+    ///     std::thread::sleep(std::time::Duration::from_secs(5));
+    ///     let result = ai.speech().stop_recognition(session_id)?;
+    ///     println!("recognized: {}", result.text);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn start_recognition_with<F>(
+        &self,
+        options: RecognitionOptions,
+        on_transcript: F,
+    ) -> Result<SpeechSessionId>
+    where
+        F: FnMut(SpeechTranscriptEvent) + Send + 'static,
+    {
         let _ = self.0;
 
         #[cfg(target_os = "macos")]
         {
-            macos::speech_recognize_start(options)
+            macos::speech_recognize_start(options, on_transcript)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = options;
+            let _ = (options, on_transcript);
             Err(feature_not_available("streamingSpeechRecognition"))
         }
     }
 
     /// Stop streaming speech recognition.
     ///
-    /// Stops the audio stream and returns the accumulated transcription. Implemented on macOS
-    /// only; other targets return [`Error::FeatureNotAvailable`].
+    /// Stops listening and waits up to about 12 seconds for the recognizer's final result
+    /// for what it heard. If the session already ended by itself, returns how it ended. An
+    /// unknown or already stopped session returns [`Error::InvalidSessionId`]. Implemented
+    /// on macOS only; other targets return [`Error::FeatureNotAvailable`].
     pub fn stop_recognition(&self, session_id: SpeechSessionId) -> Result<RecognitionResult> {
         let _ = self.0;
 
@@ -264,8 +338,13 @@ impl Speech<'_> {
 
     /// Synthesize and play text as speech.
     ///
-    /// Converts text to audio and plays it. On macOS, uses the system audio output.
-    /// On Windows, synthesizes but does not play audio yet.
+    /// Converts text to audio and plays it. On Windows, synthesizes but does not play audio
+    /// yet.
+    ///
+    /// On macOS, plays through the default audio output with `AVSpeechSynthesizer` and
+    /// returns when speech has finished. `rate` multiplies the default rate (clamped to the
+    /// system's range), `pitch` is clamped to 0.5 to 2.0, and `volume` to 0.0 to 1.0. An
+    /// unknown `voice` ID returns [`Error::InvalidArgument`].
     pub fn speak(&self, text: &str, options: SynthesisOptions) -> Result<()> {
         let _ = self.0;
 
@@ -287,7 +366,9 @@ impl Speech<'_> {
 
     /// Get available voices for speech synthesis.
     ///
-    /// Returns a list of voices installed on the system.
+    /// Returns a list of voices installed on the system. On macOS, `language` is a BCP-47
+    /// tag such as `en-US`, and exactly one voice, the system voice for the user's language,
+    /// has `is_default` set.
     ///
     /// # Example
     ///
@@ -327,6 +408,10 @@ impl Speech<'_> {
 /// Vision-related APIs.
 ///
 /// Provides access to OCR, barcode detection, face detection, and image classification.
+///
+/// On macOS, every call reads the image's EXIF orientation and reports coordinates
+/// relative to the image as it is displayed. An image that cannot be decoded returns
+/// [`Error::InvalidImageData`], and an unreadable file returns [`Error::Io`].
 ///
 /// # Example
 ///
@@ -394,6 +479,12 @@ impl Vision<'_> {
     /// Detect barcodes in an image.
     ///
     /// Detects and decodes barcodes and QR codes. Currently only available on macOS.
+    ///
+    /// When `options.formats` is not empty, only those formats are returned. Symbologies
+    /// without a [`BarcodeFormat`] are returned as [`BarcodeFormat::Unknown`]; micro QR and
+    /// micro PDF417 codes are returned as QR and PDF417. An EAN-13 code that starts with 0
+    /// is returned as [`BarcodeFormat::UpcA`] with its 12-digit value. `parsed_data` is
+    /// always `None` on macOS, because Vision does not interpret the payload.
     pub fn detect_barcodes(
         &self,
         image: ImageSource,
@@ -416,6 +507,12 @@ impl Vision<'_> {
     /// Detect faces in an image.
     ///
     /// Detects faces with optional landmarks and attributes. Currently only available on macOS.
+    ///
+    /// Bounding boxes and landmark points are normalized (0.0 to 1.0) to the whole upright
+    /// image, with a top-left origin. `roll_angle` and `yaw_angle` are in degrees, and
+    /// `None` when Vision does not estimate them. On macOS the attributes come from Core
+    /// Image, which reports yes/no flags, so each probability is 0.0 or 1.0; a face that
+    /// Core Image does not find has no attributes.
     pub fn detect_faces(&self, image: ImageSource, options: FaceOptions) -> Result<Vec<Face>> {
         let _ = self.0;
 
@@ -433,7 +530,8 @@ impl Vision<'_> {
 
     /// Classify an image.
     ///
-    /// Classifies an image into categories. Currently only available on macOS.
+    /// Classifies an image into categories, most confident first. Currently only available
+    /// on macOS, where `max_results` defaults to 10 and `min_confidence` to 0.1.
     pub fn classify_image(
         &self,
         image: ImageSource,
@@ -868,12 +966,12 @@ mod tests {
         let result = ai
             .speech()
             .stop_recognition("nonexistent-session-id".to_string());
-        assert!(result.is_err());
+
         match result {
-            Err(Error::SpeechRecognitionFailed { message }) => {
-                assert!(message.contains("Speech session not found"));
+            Err(Error::InvalidSessionId { session_id }) => {
+                assert_eq!(session_id, "nonexistent-session-id");
             }
-            other => panic!("Expected SpeechRecognitionFailed, got: {:?}", other),
+            other => panic!("Expected InvalidSessionId, got: {:?}", other),
         }
     }
 

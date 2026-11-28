@@ -43,15 +43,25 @@ objc2 = { version = "=0.6.5", features = ["exception", "catch-all"] }
 objc2-foundation = { version = "=0.3.2", features = [
   "NSString",
   "NSArray",
+  "NSBundle",
   "NSData",
   "NSError",
   "NSDictionary",
+  "NSGeometry",
+  "NSLocale",
+  "NSOperation",
+  "NSSet",
+  "NSURL",
   "NSValue",
 ] }
 objc2-natural-language = { version = "=0.3.2", features = ["NLLanguage", "NLLanguageRecognizer"] }
-objc2-app-kit = { version = "=0.3.2", features = ["NSSpeechSynthesizer"] }
 objc2-speech = "=0.3.2"
-objc2-av-foundation = "=0.3.2"
+objc2-av-foundation = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "AVCaptureDevice",
+  "AVMediaFormat",
+] }
 objc2-vision = "=0.3.2"
 objc2-core-image = "=0.3.2"
 block2 = "=0.6.2"

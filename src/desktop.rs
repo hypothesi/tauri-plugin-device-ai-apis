@@ -1,6 +1,6 @@
 use device_ai::*;
 use serde::de::DeserializeOwned;
-use tauri::{plugin::PluginApi, AppHandle, Runtime};
+use tauri::{plugin::PluginApi, AppHandle, Emitter, Runtime};
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
@@ -15,7 +15,6 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 /// Access to the device-ai-apis APIs on desktop platforms.
 pub struct DeviceAiApis<R: Runtime> {
     inner: DeviceAi,
-    #[allow(dead_code)]
     app: AppHandle<R>,
 }
 
@@ -33,22 +32,18 @@ impl<R: Runtime> DeviceAiApis<R> {
         self.inner.speech().recognize(options)
     }
 
-    /// Start streaming speech recognition.
+    /// Start streaming speech recognition. Transcripts are emitted as the
+    /// `plugin:device-ai-apis:speech-transcript` event.
     pub fn speech_recognize_start(
         &self,
         options: RecognitionOptions,
     ) -> crate::Result<SpeechSessionId> {
-        #[cfg(target_os = "macos")]
-        {
-            use tauri::Emitter;
-            let app = self.app.clone();
-            device_ai::macos::set_speech_transcript_callback(Some(std::sync::Arc::new(
-                move |event| {
-                    let _ = app.emit("plugin:device-ai-apis:speech-transcript", &event);
-                },
-            )));
-        }
-        self.inner.speech().start_recognition(options)
+        let app = self.app.clone();
+        self.inner
+            .speech()
+            .start_recognition_with(options, move |event| {
+                let _ = app.emit("plugin:device-ai-apis:speech-transcript", &event);
+            })
     }
 
     /// Stop streaming speech recognition.

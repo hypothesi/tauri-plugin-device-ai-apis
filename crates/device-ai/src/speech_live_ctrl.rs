@@ -73,9 +73,9 @@ impl LiveState {
 /// Decides the next action for a live recognition session.
 ///
 /// Decision order (first match wins):
-/// 1. `endAudio` sent and the final-result grace expired → keep the session
-///    result (see [`LiveOutcome`]) — the shell must not keep waiting; if text
-///    exists it resolves with it, otherwise it cancels with a timeout.
+/// 1. `endAudio` sent and the final-result grace expired →
+///    [`LiveAction::CancelTimeout`]. The shell must not keep waiting: if text
+///    exists it resolves with it, otherwise it fails with a timeout.
 /// 2. Silence after speech (≥ [`SILENCE_LIMIT`]) and `endAudio` not yet sent →
 ///    [`LiveAction::EndAudio`].
 /// 3. No speech at all within [`NO_SPEECH_LIMIT`] → [`LiveAction::CancelNoSpeech`].
