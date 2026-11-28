@@ -16,7 +16,6 @@ export type DeviceAiErrorCode =
   | "NO_SPEECH_DETECTED"
   | "INVALID_SESSION_ID"
   | "IMAGE_PROCESSING_FAILED"
-  | "INVALID_IMAGE_FORMAT"
   | "INVALID_IMAGE_DATA"
   | "INVALID_ARGUMENTS"
   | "TEXT_PROCESSING_FAILED"
@@ -59,10 +58,6 @@ export interface DeviceAiErrorDetails {
   toolName?: string;
   /** The technical reason for failure or unavailability. */
   reason?: string;
-  /** The expected format or parameter. */
-  expected?: string;
-  /** The actual format or parameter received. */
-  actual?: string;
   /** Additional platform-specific error properties. */
   [key: string]: unknown;
 }

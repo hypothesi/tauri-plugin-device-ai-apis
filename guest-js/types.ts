@@ -299,8 +299,6 @@ export interface Barcode {
   rawValue: string;
   /** Bounding box of the barcode. */
   boundingBox: BoundingBox;
-  /** Parsed data, if applicable (e.g., URL, contact info). */
-  parsedData?: unknown;
 }
 
 /**
@@ -479,11 +477,6 @@ export interface LlmModelCapabilities {
   summarize: boolean;
   /** Whether text rewriting is supported. */
   rewrite: boolean;
-  /**
-   * Whether images can be given to the model as prompt input. No current OS supports this,
-   * so it is `false`. Images are only read by the built-in `ocr` and `barcode` tools.
-   */
-  multimodal: boolean;
   /** Whether schema-constrained structured output is supported. */
   structuredOutput: boolean;
   /** Whether perception and system tool calling is supported. */
@@ -532,30 +525,23 @@ export type ToolCallingMode = "auto" | "required" | "none";
 /**
  * A built-in tool the language model can call.
  *
- * The built-in tools are `"ocr"`, `"barcode"`, `"identify_language"`, `"current_datetime"`,
- * `"read_clipboard"` and `"device_info"`. `"ocr"` and `"barcode"` read the images passed in
- * {@link LlmGenerateOptions.images}, so they are only offered to the model when images are
- * given.
- *
- * `"custom"` is not supported: a `"custom"` tool, or any other unknown type, is rejected with
- * an `INVALID_ARGUMENTS` error.
+ * `"ocr"` and `"barcode"` read the images passed in {@link LlmGenerateOptions.images}, so they
+ * are only offered to the model when images are given. Any other type, or a type listed
+ * twice, is rejected with an `INVALID_ARGUMENTS` error.
  */
 export interface LlmTool {
-  /** Built-in tool type. `"custom"` is accepted by the type but rejected at run time. */
+  /** Built-in tool type. */
   type:
     | "ocr"
     | "barcode"
     | "identify_language"
     | "current_datetime"
     | "read_clipboard"
-    | "device_info"
-    | "custom";
+    | "device_info";
   /** Optional tool name. */
   name?: string;
   /** Optional description shown to the model in place of the default one. */
   description?: string;
-  /** Not used by any built-in tool. */
-  parameters?: Record<string, unknown>;
 }
 
 /**
@@ -589,10 +575,10 @@ export interface LlmGenerateOptions {
   /** Optional JSON schema (object or string) constraining structured output. */
   responseSchema?: Record<string, unknown> | string;
   /**
-   * Optional model target: "system" or "content-tagging". "private-cloud-compute" is not
-   * provided by any current OS and is rejected with an `INVALID_ARGUMENTS` error.
+   * Optional model target: "system" (the default) or "content-tagging". Any other value is
+   * rejected with an `INVALID_ARGUMENTS` error.
    */
-  modelTarget?: "system" | "content-tagging" | "private-cloud-compute" | string;
+  modelTarget?: "system" | "content-tagging";
   /** Optional model use case specialization (e.g. "general", "contentTagging"). */
   useCase?: LlmUseCase;
   /** Optional tools available to the model. */
@@ -662,10 +648,10 @@ export type LlmStreamEvent =
  */
 export interface LlmSessionOptions {
   /**
-   * Optional model target: "system" or "content-tagging". "private-cloud-compute" is not
-   * provided by any current OS and is rejected with an `INVALID_ARGUMENTS` error.
+   * Optional model target: "system" (the default) or "content-tagging". Any other value is
+   * rejected with an `INVALID_ARGUMENTS` error.
    */
-  modelTarget?: "system" | "content-tagging" | "private-cloud-compute" | string;
+  modelTarget?: "system" | "content-tagging";
   /** Optional model use case specialization (e.g. "general", "contentTagging"). */
   useCase?: LlmUseCase;
   /** Optional tools available for this session. */

@@ -329,10 +329,6 @@
                               <StatusBadge tone='info' label={barcode.format} />
                               <code class='vision-value'>{barcode.rawValue}</code>
                            </div>
-                           {#if barcode.parsedData !== undefined && barcode.parsedData !== null}
-                              <p class='vision-subheading'>Parsed data</p>
-                              <pre class='vision-parsed'>{JSON.stringify(barcode.parsedData, null, 2)}</pre>
-                           {/if}
                         </div>
                      {:else}
                         <p class='vision-note'>No barcodes found in this image.</p>
@@ -486,17 +482,6 @@
 
       &-value {
          overflow-wrap: anywhere;
-      }
-
-      &-subheading {
-         color: var(--color-text-muted);
-         font-size: var(--font-size-sm);
-         font-weight: var(--font-weight-medium);
-      }
-
-      &-parsed {
-         overflow: auto;
-         font-size: var(--font-size-sm);
       }
    }
 </style>

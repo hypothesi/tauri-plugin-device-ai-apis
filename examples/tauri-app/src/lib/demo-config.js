@@ -166,7 +166,6 @@ export const llmCapabilityLabels = Object.freeze([
   { key: "topKSupport", label: "Top-k" },
   { key: "summarize", label: "Summarize" },
   { key: "rewrite", label: "Rewrite" },
-  { key: "multimodal", label: "Image prompts" },
   { key: "structuredOutput", label: "Structured output" },
   { key: "toolCalling", label: "Tool calling" },
 ]);
