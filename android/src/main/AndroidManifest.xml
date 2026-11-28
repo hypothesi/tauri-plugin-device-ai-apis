@@ -8,4 +8,15 @@
     <!-- Feature declarations (optional) -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- Package visibility on API 30+ hides these services, so speech recognition and
+         text-to-speech report themselves as unavailable without these entries. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
 </manifest>

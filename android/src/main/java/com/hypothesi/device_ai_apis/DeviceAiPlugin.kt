@@ -3,8 +3,9 @@ package com.hypothesi.device_ai_apis
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -14,14 +15,16 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.util.Base64
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
+import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
-import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
@@ -32,10 +35,13 @@ import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.TextRecognizerOptionsInterface
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.mlkit.nl.languageid.LanguageIdentification
-import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 
 // Argument classes
@@ -44,6 +50,8 @@ class RecognitionOptionsArgs {
     var language: String? = null
     var continuous: Boolean = false
     var interimResults: Boolean = false
+    // Rust sends either the string "microphone" or an object such as {"filePath": "..."}.
+    var audioSource: Any? = null
 }
 
 @InvokeArg
@@ -131,26 +139,162 @@ class TextCheckTranslationAvailabilityArgs {
     var to: String = ""
 }
 
-class TextTranslateArgs {
-    var text: String = ""
-    var from: String = ""
-    var to: String = ""
+// Codes must match `Error::code()` in crates/device-ai/src/error.rs.
+private object ErrorCode {
+    const val FEATURE_NOT_AVAILABLE = "FEATURE_NOT_AVAILABLE"
+    const val PERMISSION_DENIED = "PERMISSION_DENIED"
+    const val SPEECH_RECOGNITION_FAILED = "SPEECH_RECOGNITION_FAILED"
+    const val SPEECH_SYNTHESIS_FAILED = "SPEECH_SYNTHESIS_FAILED"
+    const val LANGUAGE_NOT_SUPPORTED = "LANGUAGE_NOT_SUPPORTED"
+    const val NO_SPEECH_DETECTED = "NO_SPEECH_DETECTED"
+    const val IMAGE_PROCESSING_FAILED = "IMAGE_PROCESSING_FAILED"
+    const val INVALID_IMAGE_DATA = "INVALID_IMAGE_DATA"
+    const val TEXT_PROCESSING_FAILED = "TEXT_PROCESSING_FAILED"
+    const val INVALID_ARGUMENTS = "INVALID_ARGUMENTS"
 }
 
-@TauriPlugin
+private const val MICROPHONE_PERMISSION = "microphone"
+private const val MAX_RECOGNITION_RESULTS = 5
+private const val MAX_RECOGNITION_ALTERNATIVES = 3
+private const val MAX_LANGUAGE_ALTERNATIVES = 4
+private const val DEFAULT_MAX_CLASSIFICATIONS = 10
+private const val DEFAULT_MIN_CLASSIFICATION_CONFIDENCE = 0.5f
+
+private val BARCODE_FORMAT_NAMES: Map<Int, String> = mapOf(
+    Barcode.FORMAT_QR_CODE to "qr_code",
+    Barcode.FORMAT_AZTEC to "aztec",
+    Barcode.FORMAT_CODE_128 to "code_128",
+    Barcode.FORMAT_CODE_39 to "code_39",
+    Barcode.FORMAT_CODE_93 to "code_93",
+    Barcode.FORMAT_CODABAR to "codabar",
+    Barcode.FORMAT_DATA_MATRIX to "data_matrix",
+    Barcode.FORMAT_EAN_13 to "ean_13",
+    Barcode.FORMAT_EAN_8 to "ean_8",
+    Barcode.FORMAT_ITF to "itf",
+    Barcode.FORMAT_PDF417 to "pdf417",
+    Barcode.FORMAT_UPC_A to "upc_a",
+    Barcode.FORMAT_UPC_E to "upc_e",
+)
+
+private val BARCODE_FORMAT_CODES: Map<String, Int> =
+    BARCODE_FORMAT_NAMES.entries.associate { (code, name) -> name to code }
+
+/**
+ * The recognition service omits the scores, or reports -1 for a result, when it has no
+ * confidence. Returns null in both cases so the field is left out of the response.
+ */
+internal fun recognitionConfidence(scores: FloatArray?, index: Int): Float? {
+    return scores?.getOrNull(index)?.takeIf { it >= 0f }?.coerceAtMost(1f)
+}
+
+internal fun barcodeFormatName(format: Int): String {
+    return BARCODE_FORMAT_NAMES[format] ?: "unknown"
+}
+
+/**
+ * Converts a pixel rectangle to a box relative to the image size, clipped to the image.
+ * ML Kit reports face boxes that extend past the image edges, and the Rust contract
+ * promises coordinates in 0..1.
+ */
+internal fun normalizedBox(
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+    imageWidth: Int,
+    imageHeight: Int,
+): Map<String, Float> {
+    val x1 = normalizedCoordinate(left.toFloat(), imageWidth)
+    val y1 = normalizedCoordinate(top.toFloat(), imageHeight)
+    val x2 = normalizedCoordinate(right.toFloat(), imageWidth)
+    val y2 = normalizedCoordinate(bottom.toFloat(), imageHeight)
+    return mapOf("x" to x1, "y" to y1, "width" to x2 - x1, "height" to y2 - y1)
+}
+
+internal fun normalizedPoint(x: Float, y: Float, imageWidth: Int, imageHeight: Int): Map<String, Float> {
+    return mapOf(
+        "x" to normalizedCoordinate(x, imageWidth),
+        "y" to normalizedCoordinate(y, imageHeight),
+    )
+}
+
+private fun normalizedCoordinate(value: Float, size: Int): Float {
+    return (value / size.coerceAtLeast(1)).coerceIn(0f, 1f)
+}
+
+/**
+ * Rotates and mirrors a decoded bitmap so it matches its EXIF orientation. Detectors then
+ * see the image upright, and the coordinates they return refer to the upright image.
+ */
+private fun uprightBitmap(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            matrix.setRotate(180f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        else -> return bitmap
+    }
+
+    val upright = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    if (upright !== bitmap) {
+        bitmap.recycle()
+    }
+    return upright
+}
+
+private fun readExifOrientation(bytes: ByteArray): Int {
+    return ExifInterface(ByteArrayInputStream(bytes))
+        .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+}
+
+/**
+ * Tauri drops the `data` argument of a native rejection, so details travel in the message
+ * as `{"message": ..., "details": {...}}`, which the Rust bridge parses.
+ */
+private fun Invoke.rejectWith(code: String, message: String, details: Map<String, String> = emptyMap()) {
+    if (details.isEmpty()) {
+        reject(message, code)
+        return
+    }
+
+    val envelope = JSONObject()
+        .put("message", message)
+        .put("details", JSONObject(details))
+    reject(envelope.toString(), code)
+}
+
+/**
+ * Responses are plain Kotlin maps and lists resolved through Jackson. `org.json` objects
+ * cannot be nested in them: Tauri's mapper serializes their private fields.
+ */
+@TauriPlugin(
+    permissions = [
+        Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = MICROPHONE_PERMISSION),
+    ],
+)
 class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
+    // Only read or written on the main thread.
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsInitialized = false
 
-    companion object {
-        private const val RECORD_AUDIO_REQUEST_CODE = 1001
-    }
-
     override fun load(webView: android.webkit.WebView) {
         super.load(webView)
 
-        // Initialize TTS
         textToSpeech = TextToSpeech(activity) { status ->
             ttsInitialized = status == TextToSpeech.SUCCESS
         }
@@ -160,175 +304,232 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun getCapabilities(invoke: Invoke) {
-        val speechRecognitionAvailable = SpeechRecognizer.isRecognitionAvailable(activity)
+        val onDevice = featureStatus(available = true, onDevice = true)
+        val unavailable = featureStatus(available = false, onDevice = false)
 
-        val result = JSObject()
+        invoke.resolveObject(
+            mapOf(
+                // The default recognition service may send audio to a server.
+                "speechRecognition" to featureStatus(
+                    available = SpeechRecognizer.isRecognitionAvailable(activity),
+                    onDevice = false,
+                    requiresPermission = true,
+                ),
+                "speechSynthesis" to featureStatus(
+                    available = !textToSpeech?.engines.isNullOrEmpty(),
+                    onDevice = true,
+                ),
+                "textRecognition" to onDevice,
+                "barcodeDetection" to onDevice,
+                "faceDetection" to onDevice,
+                "imageClassification" to onDevice,
+                "languageIdentification" to onDevice,
+                "translation" to unavailable,
+                "languageModel" to unavailable,
+            ),
+        )
+    }
 
-        // Speech Recognition
-        val speechRecognition = JSObject()
-        speechRecognition.put("available", speechRecognitionAvailable)
-        speechRecognition.put("onDevice", false) // Android speech recognition typically uses cloud
-        speechRecognition.put("requiresPermission", true)
-        result.put("speechRecognition", speechRecognition)
-
-        // Speech Synthesis
-        val speechSynthesis = JSObject()
-        speechSynthesis.put("available", true)
-        speechSynthesis.put("onDevice", true)
-        speechSynthesis.put("requiresPermission", false)
-        result.put("speechSynthesis", speechSynthesis)
-
-        // Text Recognition (ML Kit)
-        val textRecognition = JSObject()
-        textRecognition.put("available", true)
-        textRecognition.put("onDevice", true)
-        textRecognition.put("requiresPermission", false)
-        result.put("textRecognition", textRecognition)
-
-        // Barcode Detection (ML Kit)
-        val barcodeDetection = JSObject()
-        barcodeDetection.put("available", true)
-        barcodeDetection.put("onDevice", true)
-        barcodeDetection.put("requiresPermission", false)
-        result.put("barcodeDetection", barcodeDetection)
-
-        // Face Detection (ML Kit)
-        val faceDetection = JSObject()
-        faceDetection.put("available", true)
-        faceDetection.put("onDevice", true)
-        faceDetection.put("requiresPermission", false)
-        result.put("faceDetection", faceDetection)
-
-        // Image Classification (ML Kit)
-        val imageClassification = JSObject()
-        imageClassification.put("available", true)
-        imageClassification.put("onDevice", true)
-        imageClassification.put("requiresPermission", false)
-        result.put("imageClassification", imageClassification)
-
-        // Language Identification (ML Kit)
-        val languageIdentification = JSObject()
-        languageIdentification.put("available", true)
-        languageIdentification.put("onDevice", true)
-        languageIdentification.put("requiresPermission", false)
-        result.put("languageIdentification", languageIdentification)
-
-        // Translation
-        val translation = JSObject()
-        translation.put("available", false) // Not yet implemented
-        translation.put("onDevice", true)
-        translation.put("requiresPermission", false)
-        result.put("translation", translation)
-
-        invoke.resolve(result)
+    private fun featureStatus(
+        available: Boolean,
+        onDevice: Boolean,
+        requiresPermission: Boolean = false,
+    ): Map<String, Boolean> {
+        return mapOf(
+            "available" to available,
+            "onDevice" to onDevice,
+            "requiresPermission" to requiresPermission,
+        )
     }
 
     // MARK: - Speech Recognition
 
     @Command
     fun speechRecognize(invoke: Invoke) {
-        val args = invoke.parseArgs(SpeechRecognizeArgs::class.java)
+        val audioSource = invoke.parseArgs(SpeechRecognizeArgs::class.java).options?.audioSource
+
+        if (audioSource != null && audioSource != "microphone") {
+            invoke.rejectWith(
+                ErrorCode.FEATURE_NOT_AVAILABLE,
+                "Android can only recognize speech from the microphone",
+                mapOf("feature" to "speechRecognition"),
+            )
+            return
+        }
 
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
-            invoke.reject("Speech recognition not available on this device")
-            return
-        }
-
-        // Check permission
-        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(Manifest.permission.RECORD_AUDIO),
-                RECORD_AUDIO_REQUEST_CODE
+            invoke.rejectWith(
+                ErrorCode.FEATURE_NOT_AVAILABLE,
+                "Speech recognition is not available on this device",
+                mapOf("feature" to "speechRecognition"),
             )
-            invoke.reject("PERMISSION_REQUIRED", "Microphone permission required")
             return
         }
 
-        activity.runOnUiThread {
-            performSpeechRecognition(invoke, args.options)
+        if (getPermissionState(MICROPHONE_PERMISSION) == PermissionState.GRANTED) {
+            startSpeechRecognition(invoke)
+        } else {
+            requestPermissionForAlias(MICROPHONE_PERMISSION, invoke, "onMicrophonePermissionResult")
         }
     }
 
-    private fun performSpeechRecognition(invoke: Invoke, options: RecognitionOptionsArgs?) {
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(activity)
+    @PermissionCallback
+    private fun onMicrophonePermissionResult(invoke: Invoke) {
+        if (getPermissionState(MICROPHONE_PERMISSION) == PermissionState.GRANTED) {
+            startSpeechRecognition(invoke)
+        } else {
+            invoke.rejectWith(
+                ErrorCode.PERMISSION_DENIED,
+                "Microphone permission was denied",
+                mapOf("permission" to MICROPHONE_PERMISSION),
+            )
+        }
+    }
 
+    private fun startSpeechRecognition(invoke: Invoke) {
+        val options = invoke.parseArgs(SpeechRecognizeArgs::class.java).options
+        val language = options?.language ?: Locale.getDefault().toLanguageTag()
+
+        // One-shot recognition returns a single final result, so `continuous` and
+        // `interimResults` have no effect here.
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, options?.language ?: Locale.getDefault().toString())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, options?.interimResults ?: false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, MAX_RECOGNITION_RESULTS)
         }
 
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-
-            override fun onError(error: Int) {
-                val errorMessage = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                    SpeechRecognizer.ERROR_CLIENT -> "Client side error"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Insufficient permissions"
-                    SpeechRecognizer.ERROR_NETWORK -> "Network error"
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network timeout"
-                    SpeechRecognizer.ERROR_NO_MATCH -> "No speech match"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognition service busy"
-                    SpeechRecognizer.ERROR_SERVER -> "Server error"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech input"
-                    else -> "Unknown error"
-                }
-                invoke.reject("SPEECH_RECOGNITION_FAILED", errorMessage)
-                speechRecognizer?.destroy()
-                speechRecognizer = null
+        activity.runOnUiThread {
+            if (speechRecognizer != null) {
+                invoke.rejectWith(
+                    ErrorCode.SPEECH_RECOGNITION_FAILED,
+                    "Speech recognition is already in progress",
+                )
+                return@runOnUiThread
             }
 
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val confidenceScores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(activity)
+            speechRecognizer = recognizer
+            recognizer.setRecognitionListener(SpeechRecognitionListener(invoke, recognizer, language))
+            recognizer.startListening(intent)
+        }
+    }
 
-                if (matches.isNullOrEmpty()) {
-                    invoke.reject("NO_SPEECH_DETECTED", "No speech was detected")
-                    return
-                }
+    private fun releaseSpeechRecognizer(recognizer: SpeechRecognizer) {
+        recognizer.destroy()
+        if (speechRecognizer === recognizer) {
+            speechRecognizer = null
+        }
+    }
 
-                val result = JSObject()
-                result.put("text", matches[0])
-                result.put("confidence", confidenceScores?.getOrNull(0) ?: 0.9f)
-                result.put("isFinal", true)
+    private inner class SpeechRecognitionListener(
+        private val invoke: Invoke,
+        private val recognizer: SpeechRecognizer,
+        private val language: String,
+    ) : RecognitionListener {
+        // Some recognition services report an error after they have delivered results.
+        private var finished = false
 
-                val alternatives = JSONArray()
-                for (i in 1 until minOf(matches.size, 4)) {
-                    val alt = JSONObject()
-                    alt.put("text", matches[i])
-                    alt.put("confidence", confidenceScores?.getOrNull(i) ?: 0.8f)
-                    alternatives.put(alt)
-                }
-                result.put("alternatives", alternatives)
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
 
-                invoke.resolve(result)
-                speechRecognizer?.destroy()
-                speechRecognizer = null
+        override fun onError(error: Int) {
+            if (finish()) {
+                rejectRecognitionError(error)
+            }
+        }
+
+        override fun onResults(results: Bundle?) {
+            if (!finish()) {
+                return
             }
 
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
+            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
 
-        speechRecognizer?.startListening(intent)
+            if (matches.isNullOrEmpty()) {
+                invoke.rejectWith(ErrorCode.NO_SPEECH_DETECTED, "No speech was detected")
+                return
+            }
+
+            val transcriptAt = { index: Int ->
+                listOfNotNull(
+                    "text" to matches[index],
+                    recognitionConfidence(scores, index)?.let { "confidence" to it },
+                ).toMap()
+            }
+            val alternativeCount = minOf(matches.size - 1, MAX_RECOGNITION_ALTERNATIVES)
+
+            invoke.resolveObject(
+                transcriptAt(0) + mapOf(
+                    "isFinal" to true,
+                    "alternatives" to (1..alternativeCount).map(transcriptAt),
+                ),
+            )
+        }
+
+        private fun finish(): Boolean {
+            if (finished) {
+                return false
+            }
+            finished = true
+            releaseSpeechRecognizer(recognizer)
+            return true
+        }
+
+        private fun rejectRecognitionError(error: Int) {
+            when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                    invoke.rejectWith(ErrorCode.NO_SPEECH_DETECTED, "No speech was detected")
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                    invoke.rejectWith(
+                        ErrorCode.PERMISSION_DENIED,
+                        "Microphone permission was denied",
+                        mapOf("permission" to MICROPHONE_PERMISSION),
+                    )
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                    invoke.rejectWith(
+                        ErrorCode.LANGUAGE_NOT_SUPPORTED,
+                        "Speech recognition does not support $language",
+                        mapOf("language" to language),
+                    )
+                else -> invoke.rejectWith(ErrorCode.SPEECH_RECOGNITION_FAILED, recognitionErrorMessage(error))
+            }
+        }
+
+        private fun recognitionErrorMessage(error: Int): String {
+            return when (error) {
+                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
+                SpeechRecognizer.ERROR_CLIENT -> "Client side error"
+                SpeechRecognizer.ERROR_NETWORK -> "Network error"
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network timeout"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognition service busy"
+                SpeechRecognizer.ERROR_SERVER -> "Server error"
+                else -> "Speech recognition failed with error $error"
+            }
+        }
     }
 
     @Command
     fun speechRecognizeStart(invoke: Invoke) {
-        invoke.reject("FEATURE_NOT_AVAILABLE", "Streaming speech recognition not yet implemented")
+        rejectStreamingRecognition(invoke)
     }
 
     @Command
     fun speechRecognizeStop(invoke: Invoke) {
-        invoke.reject("FEATURE_NOT_AVAILABLE", "Streaming speech recognition not yet implemented")
+        rejectStreamingRecognition(invoke)
+    }
+
+    private fun rejectStreamingRecognition(invoke: Invoke) {
+        invoke.rejectWith(
+            ErrorCode.FEATURE_NOT_AVAILABLE,
+            "Streaming speech recognition is not available on Android",
+            mapOf("feature" to "speechRecognition"),
+        )
     }
 
     // MARK: - Speech Synthesis
@@ -336,41 +537,34 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun speechSynthesize(invoke: Invoke) {
         val args = invoke.parseArgs(SpeechSynthesizeArgs::class.java)
+        val tts = textToSpeech
 
-        if (!ttsInitialized) {
-            invoke.reject("SPEECH_SYNTHESIS_FAILED", "Text-to-speech not initialized")
+        if (!ttsInitialized || tts == null) {
+            invoke.rejectWith(ErrorCode.SPEECH_SYNTHESIS_FAILED, "Text-to-speech is not initialized")
             return
         }
 
-        val tts = textToSpeech ?: run {
-            invoke.reject("SPEECH_SYNTHESIS_FAILED", "Text-to-speech not available")
-            return
+        val options = args.options
+        // The engine is shared, so every option is set on each call. Otherwise a call
+        // without options would keep the previous call's settings.
+        val voice = options?.voice?.let { voiceID -> tts.voices?.find { it.name == voiceID } } ?: tts.defaultVoice
+        if (voice != null) {
+            tts.voice = voice
+        }
+        tts.setSpeechRate(options?.rate ?: 1f)
+        tts.setPitch(options?.pitch ?: 1f)
+
+        val params = Bundle()
+        options?.volume?.let { volume ->
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
         }
 
-        // Set voice if specified
-        args.options?.voice?.let { voiceId ->
-            val voice = tts.voices?.find { it.name == voiceId }
-            if (voice != null) {
-                tts.voice = voice
-            }
-        }
-
-        // Set speech rate
-        args.options?.rate?.let { rate ->
-            tts.setSpeechRate(rate)
-        }
-
-        // Set pitch
-        args.options?.pitch?.let { pitch ->
-            tts.setPitch(pitch)
-        }
-
-        val result = tts.speak(args.text, TextToSpeech.QUEUE_FLUSH, null, "utterance_${System.currentTimeMillis()}")
+        val result = tts.speak(args.text, TextToSpeech.QUEUE_FLUSH, params, "utterance_${System.currentTimeMillis()}")
 
         if (result == TextToSpeech.SUCCESS) {
-            invoke.resolve(JSObject())
+            invoke.resolve()
         } else {
-            invoke.reject("SPEECH_SYNTHESIS_FAILED", "Failed to speak text")
+            invoke.rejectWith(ErrorCode.SPEECH_SYNTHESIS_FAILED, "Failed to speak text")
         }
     }
 
@@ -379,85 +573,52 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
         val tts = textToSpeech
 
         if (!ttsInitialized || tts == null) {
-            invoke.reject("SPEECH_SYNTHESIS_FAILED", "Text-to-speech not initialized")
+            invoke.rejectWith(ErrorCode.SPEECH_SYNTHESIS_FAILED, "Text-to-speech is not initialized")
             return
         }
 
-        val voices = tts.voices ?: emptySet()
-        val voiceArray = JSONArray()
-
-        for (voice in voices) {
-            val voiceObj = JSONObject()
-            voiceObj.put("id", voice.name)
-            voiceObj.put("name", voice.name)
-            voiceObj.put("language", voice.locale.toLanguageTag())
-            voiceObj.put("isDefault", voice == tts.defaultVoice)
-            voiceObj.put("quality", if (voice.quality >= Voice.QUALITY_HIGH) "enhanced" else "default")
-            voiceArray.put(voiceObj)
+        val defaultVoice = tts.defaultVoice
+        val voices = tts.voices.orEmpty().map { voice ->
+            mapOf(
+                "id" to voice.name,
+                "name" to voice.name,
+                "language" to voice.locale.toLanguageTag(),
+                "isDefault" to (voice == defaultVoice),
+                "quality" to if (voice.quality >= Voice.QUALITY_HIGH) "enhanced" else "default",
+            )
         }
 
-        invoke.resolveObject(voiceArray)
+        invoke.resolveObject(voices)
     }
 
     // MARK: - Vision
 
     /**
-     * Create an ML Kit [TextRecognizer] for the requested script.
+     * Creates an ML Kit [TextRecognizer] for the requested script.
      *
-     * Latin is always available. Other scripts require the host app to declare
-     * the corresponding ML Kit dependency. If the class is not on the classpath,
-     * returns null so the caller can reject with a clear error.
+     * Latin is always available. Other scripts need the host app to declare the matching
+     * ML Kit dependency, so their options are loaded by name: a direct reference would make
+     * R8 fail in host apps without it. Returns null when the dependency is absent. The
+     * consumer ProGuard rules keep the loaded classes.
      */
     private fun createOcrRecognizer(script: String?): TextRecognizer? {
-        val resolvedScript = script?.lowercase() ?: "latin"
-
-        return when (resolvedScript) {
-            "latin" -> TextRecognition.getClient(
-                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-            )
-            "japanese" -> createScriptRecognizer(
-                "com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions"
-            )
-            "chinese" -> createScriptRecognizer(
-                "com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions"
-            )
-            "korean" -> createScriptRecognizer(
-                "com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions"
-            )
-            "devanagari" -> createScriptRecognizer(
-                "com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions"
-            )
-            else -> TextRecognition.getClient(
-                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-            )
+        val builderClassName = when (script?.lowercase()) {
+            "japanese" -> "com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions\$Builder"
+            "chinese" -> "com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions\$Builder"
+            "korean" -> "com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions\$Builder"
+            "devanagari" -> "com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions\$Builder"
+            else -> return TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         }
-    }
 
-    /**
-     * Instantiate a script-specific recognizer via reflection.
-     *
-     * Returns null if the class is not available (host app did not declare the
-     * ML Kit dependency).
-     */
-    private fun createScriptRecognizer(className: String): TextRecognizer? {
-        return try {
-            val clazz = Class.forName(className)
-            val builder = clazz.getMethod("Builder").invoke(null) as Any
-            val buildMethod = builder.javaClass.getMethod("build")
-            val options = buildMethod.invoke(builder)
-            // `TextRecognition.getClient` is resolved reflectively as well:
-            // its parameter type (`com.google.mlkit.vision.text.TextRecognizerOptions`)
-            // is not on this module's compile classpath — only the Latin
-            // options class is bundled with the base artifact, and the script
-            // artifacts are compileOnly in the host app.
-            val getClient = TextRecognition::class.java.methods
-                .first { it.name == "getClient" && it.parameterCount == 1 }
-            getClient.invoke(null, options) as TextRecognizer
+        val builderClass = try {
+            Class.forName(builderClassName)
         } catch (e: ClassNotFoundException) {
-            null
-        } catch (e: Exception) {
-            null
+            return null
         }
+
+        val builder = builderClass.getConstructor().newInstance()
+        val options = builderClass.getMethod("build").invoke(builder) as TextRecognizerOptionsInterface
+        return TextRecognition.getClient(options)
     }
 
     @Command
@@ -466,65 +627,50 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
         val inputImage = loadInputImage(args.image)
         if (inputImage == null) {
-            invoke.reject("INVALID_IMAGE_DATA", "Failed to load image")
+            invoke.rejectWith(ErrorCode.INVALID_IMAGE_DATA, "Failed to load image")
             return
         }
-        val imageWidth = inputImage.width.toFloat().coerceAtLeast(1f)
-        val imageHeight = inputImage.height.toFloat().coerceAtLeast(1f)
 
         val script = args.options?.script
-        val recognizer = createOcrRecognizer(script)
+        val recognizer = try {
+            createOcrRecognizer(script)
+        } catch (e: ReflectiveOperationException) {
+            invoke.rejectWith(
+                ErrorCode.IMAGE_PROCESSING_FAILED,
+                "Failed to create the '$script' text recognizer: ${e.message}",
+            )
+            return
+        }
+
         if (recognizer == null) {
-            val artifact = when (script?.lowercase()) {
-                "japanese" -> "text-recognition-japanese"
-                "chinese" -> "text-recognition-chinese"
-                "korean" -> "text-recognition-korean"
-                "devanagari" -> "text-recognition-devanagari"
-                else -> "text-recognition-japanese"
-            }
-            invoke.reject(
-                "FEATURE_NOT_AVAILABLE",
+            invoke.rejectWith(
+                ErrorCode.FEATURE_NOT_AVAILABLE,
                 "OCR script '$script' requires the ML Kit dependency " +
-                    "'com.google.mlkit:$artifact'. Add it to your app's build.gradle.kts."
+                    "'com.google.mlkit:text-recognition-${script?.lowercase()}'. Add it to your app's build.gradle.kts.",
+                mapOf("feature" to "textRecognition"),
             )
             return
         }
 
         recognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
-                val blocks = JSONArray()
-
-                for (block in visionText.textBlocks) {
-                    val blockObj = JSONObject()
-                    blockObj.put("text", block.text)
-                    blockObj.put(
-                        "boundingBox",
-                        rectToNormalizedJson(block.boundingBox, imageWidth, imageHeight),
+                // Text blocks have no confidence in ML Kit, so `confidence` is omitted.
+                val blocks = visionText.textBlocks.map { block ->
+                    mapOf(
+                        "text" to block.text,
+                        "boundingBox" to boxOf(block.boundingBox, inputImage),
+                        "lines" to block.lines.map { line ->
+                            mapOf("text" to line.text, "boundingBox" to boxOf(line.boundingBox, inputImage))
+                        },
                     )
-                    blockObj.put("confidence", block.cornerPoints?.let { 0.9f } ?: 0.8f)
-
-                    val lines = JSONArray()
-                    for (line in block.lines) {
-                        val lineObj = JSONObject()
-                        lineObj.put("text", line.text)
-                        lineObj.put(
-                            "boundingBox",
-                            rectToNormalizedJson(line.boundingBox, imageWidth, imageHeight),
-                        )
-                        lines.put(lineObj)
-                    }
-                    blockObj.put("lines", lines)
-                    blocks.put(blockObj)
                 }
 
-                val result = JSObject()
-                result.put("text", visionText.text)
-                result.put("blocks", blocks)
-                invoke.resolve(result)
+                invoke.resolveObject(mapOf("text" to visionText.text, "blocks" to blocks))
             }
             .addOnFailureListener { e ->
-                invoke.reject("TEXT_RECOGNITION_FAILED", e.message ?: "Unknown error")
+                invoke.rejectWith(ErrorCode.IMAGE_PROCESSING_FAILED, e.message ?: "Text recognition failed")
             }
+            .addOnCompleteListener { recognizer.close() }
     }
 
     @Command
@@ -533,34 +679,46 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
         val inputImage = loadInputImage(args.image)
         if (inputImage == null) {
-            invoke.reject("INVALID_IMAGE_DATA", "Failed to load image")
+            invoke.rejectWith(ErrorCode.INVALID_IMAGE_DATA, "Failed to load image")
             return
         }
-        val imageWidth = inputImage.width.toFloat().coerceAtLeast(1f)
-        val imageHeight = inputImage.height.toFloat().coerceAtLeast(1f)
 
-        val scanner = BarcodeScanning.getClient()
+        val requestedFormats = args.options?.formats.orEmpty()
+        val formatCodes = requestedFormats.mapNotNull { BARCODE_FORMAT_CODES[it] }
+        if (requestedFormats.isNotEmpty() && formatCodes.isEmpty()) {
+            invoke.rejectWith(
+                ErrorCode.INVALID_ARGUMENTS,
+                "None of the requested barcode formats can be detected: ${requestedFormats.joinToString()}",
+            )
+            return
+        }
+
+        val scanner = if (formatCodes.isEmpty()) {
+            BarcodeScanning.getClient()
+        } else {
+            BarcodeScanning.getClient(
+                BarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(formatCodes[0], *formatCodes.drop(1).toIntArray())
+                    .build(),
+            )
+        }
 
         scanner.process(inputImage)
             .addOnSuccessListener { barcodes ->
-                val barcodeArray = JSONArray()
-
-                for (barcode in barcodes) {
-                    val barcodeObj = JSONObject()
-                    barcodeObj.put("format", barcodeFormatToString(barcode.format))
-                    barcodeObj.put("rawValue", barcode.rawValue ?: "")
-                    barcodeObj.put(
-                        "boundingBox",
-                        rectToNormalizedJson(barcode.boundingBox, imageWidth, imageHeight),
-                    )
-                    barcodeArray.put(barcodeObj)
-                }
-
-                invoke.resolveObject(barcodeArray)
+                invoke.resolveObject(
+                    barcodes.map { barcode ->
+                        mapOf(
+                            "format" to barcodeFormatName(barcode.format),
+                            "rawValue" to (barcode.rawValue ?: ""),
+                            "boundingBox" to boxOf(barcode.boundingBox, inputImage),
+                        )
+                    },
+                )
             }
             .addOnFailureListener { e ->
-                invoke.reject("BARCODE_DETECTION_FAILED", e.message ?: "Unknown error")
+                invoke.rejectWith(ErrorCode.IMAGE_PROCESSING_FAILED, e.message ?: "Barcode detection failed")
             }
+            .addOnCompleteListener { scanner.close() }
     }
 
     @Command
@@ -569,11 +727,9 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
         val inputImage = loadInputImage(args.image)
         if (inputImage == null) {
-            invoke.reject("INVALID_IMAGE_DATA", "Failed to load image")
+            invoke.rejectWith(ErrorCode.INVALID_IMAGE_DATA, "Failed to load image")
             return
         }
-        val imageWidth = inputImage.width.toFloat().coerceAtLeast(1f)
-        val imageHeight = inputImage.height.toFloat().coerceAtLeast(1f)
 
         val detectLandmarks = args.options?.detectLandmarks ?: false
         val classifyAttributes = args.options?.classifyAttributes ?: false
@@ -590,63 +746,49 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         val detector = FaceDetection.getClient(optionsBuilder.build())
+        val landmarkNames = mapOf(
+            FaceLandmark.LEFT_EYE to "leftEye",
+            FaceLandmark.RIGHT_EYE to "rightEye",
+            FaceLandmark.NOSE_BASE to "nose",
+            FaceLandmark.MOUTH_LEFT to "mouthLeft",
+            FaceLandmark.MOUTH_RIGHT to "mouthRight",
+        )
 
         detector.process(inputImage)
             .addOnSuccessListener { faces ->
-                val faceArray = JSONArray()
-
-                for (face in faces) {
-                    val faceObj = JSONObject()
-                    faceObj.put(
-                        "boundingBox",
-                        rectToNormalizedJson(face.boundingBox, imageWidth, imageHeight),
+                val faceList = faces.map { face ->
+                    val faceMap = mutableMapOf<String, Any>(
+                        "boundingBox" to boxOf(face.boundingBox, inputImage),
+                        // ML Kit reports Euler angles in degrees.
+                        "rollAngle" to face.headEulerAngleZ,
+                        "yawAngle" to face.headEulerAngleY,
                     )
 
                     if (detectLandmarks) {
-                        val landmarks = JSONObject()
-                        face.getLandmark(FaceLandmark.LEFT_EYE)?.let {
-                            landmarks.put("leftEye", pointToJson(it.position.x, it.position.y))
-                        }
-                        face.getLandmark(FaceLandmark.RIGHT_EYE)?.let {
-                            landmarks.put("rightEye", pointToJson(it.position.x, it.position.y))
-                        }
-                        face.getLandmark(FaceLandmark.NOSE_BASE)?.let {
-                            landmarks.put("nose", pointToJson(it.position.x, it.position.y))
-                        }
-                        face.getLandmark(FaceLandmark.MOUTH_LEFT)?.let {
-                            landmarks.put("mouthLeft", pointToJson(it.position.x, it.position.y))
-                        }
-                        face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.let {
-                            landmarks.put("mouthRight", pointToJson(it.position.x, it.position.y))
-                        }
-                        faceObj.put("landmarks", landmarks)
+                        faceMap["landmarks"] = landmarkNames.entries.mapNotNull { (type, name) ->
+                            face.getLandmark(type)?.position?.let { position ->
+                                name to normalizedPoint(position.x, position.y, inputImage.width, inputImage.height)
+                            }
+                        }.toMap()
                     }
 
                     if (classifyAttributes) {
-                        val attributes = JSONObject()
-                        if (face.smilingProbability != null) {
-                            attributes.put("smilingProbability", face.smilingProbability)
-                        }
-                        if (face.leftEyeOpenProbability != null) {
-                            attributes.put("leftEyeOpenProbability", face.leftEyeOpenProbability)
-                        }
-                        if (face.rightEyeOpenProbability != null) {
-                            attributes.put("rightEyeOpenProbability", face.rightEyeOpenProbability)
-                        }
-                        faceObj.put("attributes", attributes)
+                        faceMap["attributes"] = listOfNotNull(
+                            face.smilingProbability?.let { "smilingProbability" to it },
+                            face.leftEyeOpenProbability?.let { "leftEyeOpenProbability" to it },
+                            face.rightEyeOpenProbability?.let { "rightEyeOpenProbability" to it },
+                        ).toMap()
                     }
 
-                    faceObj.put("rollAngle", face.headEulerAngleZ)
-                    faceObj.put("yawAngle", face.headEulerAngleY)
-
-                    faceArray.put(faceObj)
+                    faceMap
                 }
 
-                invoke.resolveObject(faceArray)
+                invoke.resolveObject(faceList)
             }
             .addOnFailureListener { e ->
-                invoke.reject("FACE_DETECTION_FAILED", e.message ?: "Unknown error")
+                invoke.rejectWith(ErrorCode.IMAGE_PROCESSING_FAILED, e.message ?: "Face detection failed")
             }
+            .addOnCompleteListener { detector.close() }
     }
 
     @Command
@@ -655,12 +797,12 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
         val inputImage = loadInputImage(args.image)
         if (inputImage == null) {
-            invoke.reject("INVALID_IMAGE_DATA", "Failed to load image")
+            invoke.rejectWith(ErrorCode.INVALID_IMAGE_DATA, "Failed to load image")
             return
         }
 
-        val maxResults = args.options?.maxResults ?: 10
-        val minConfidence = args.options?.minConfidence ?: 0.5f
+        val maxResults = args.options?.maxResults ?: DEFAULT_MAX_CLASSIFICATIONS
+        val minConfidence = args.options?.minConfidence ?: DEFAULT_MIN_CLASSIFICATION_CONFIDENCE
 
         val options = ImageLabelerOptions.Builder()
             .setConfidenceThreshold(minConfidence)
@@ -670,93 +812,54 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
 
         labeler.process(inputImage)
             .addOnSuccessListener { labels ->
-                val classificationArray = JSONArray()
-
-                for (label in labels.take(maxResults)) {
-                    val classificationObj = JSONObject()
-                    classificationObj.put("identifier", label.text)
-                    classificationObj.put("confidence", label.confidence)
-                    classificationArray.put(classificationObj)
-                }
-
-                invoke.resolveObject(classificationArray)
+                invoke.resolveObject(
+                    labels.take(maxResults).map { label ->
+                        mapOf("identifier" to label.text, "confidence" to label.confidence)
+                    },
+                )
             }
             .addOnFailureListener { e ->
-                invoke.reject("IMAGE_CLASSIFICATION_FAILED", e.message ?: "Unknown error")
+                invoke.rejectWith(ErrorCode.IMAGE_PROCESSING_FAILED, e.message ?: "Image classification failed")
             }
+            .addOnCompleteListener { labeler.close() }
     }
 
     // MARK: - Vision Helpers
 
     private fun loadInputImage(source: ImageSourceArgs?): InputImage? {
-        if (source == null) return null
-
-        source.base64?.let { base64 ->
-            try {
-                val bytes = Base64.decode(base64, Base64.DEFAULT)
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                return InputImage.fromBitmap(bitmap, 0)
-            } catch (e: Exception) {
-                return null
+        val base64 = source?.base64
+        val filePath = source?.filePath
+        val bytes = try {
+            when {
+                base64 != null -> Base64.decode(base64, Base64.DEFAULT)
+                filePath != null -> File(filePath).readBytes()
+                else -> source?.bytes
             }
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: IOException) {
+            null
+        } ?: return null
+
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val orientation = try {
+            readExifOrientation(bytes)
+        } catch (e: IOException) {
+            ExifInterface.ORIENTATION_NORMAL
         }
 
-        source.filePath?.let { filePath ->
-            try {
-                val bitmap = BitmapFactory.decodeFile(filePath)
-                return InputImage.fromBitmap(bitmap, 0)
-            } catch (e: Exception) {
-                return null
-            }
-        }
-
-        source.bytes?.let { bytes ->
-            try {
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                return InputImage.fromBitmap(bitmap, 0)
-            } catch (e: Exception) {
-                return null
-            }
-        }
-
-        return null
+        return InputImage.fromBitmap(uprightBitmap(bitmap, orientation), 0)
     }
 
-    private fun rectToNormalizedJson(rect: Rect?, imageWidth: Float, imageHeight: Float): JSONObject {
-        val obj = JSONObject()
-        if (rect != null) {
-            obj.put("x", rect.left.toFloat() / imageWidth)
-            obj.put("y", rect.top.toFloat() / imageHeight)
-            obj.put("width", rect.width().toFloat() / imageWidth)
-            obj.put("height", rect.height().toFloat() / imageHeight)
+    /**
+     * ML Kit may return no bounding box. Rust requires one, so a missing box is reported as
+     * an empty box at the origin.
+     */
+    private fun boxOf(rect: Rect?, image: InputImage): Map<String, Float> {
+        if (rect == null) {
+            return normalizedBox(0, 0, 0, 0, image.width, image.height)
         }
-        return obj
-    }
-
-    private fun pointToJson(x: Float, y: Float): JSONObject {
-        val obj = JSONObject()
-        obj.put("x", x)
-        obj.put("y", y)
-        return obj
-    }
-
-    private fun barcodeFormatToString(format: Int): String {
-        return when (format) {
-            Barcode.FORMAT_QR_CODE -> "qr_code"
-            Barcode.FORMAT_AZTEC -> "aztec"
-            Barcode.FORMAT_CODE_128 -> "code_128"
-            Barcode.FORMAT_CODE_39 -> "code_39"
-            Barcode.FORMAT_CODE_93 -> "code_93"
-            Barcode.FORMAT_CODABAR -> "codabar"
-            Barcode.FORMAT_DATA_MATRIX -> "data_matrix"
-            Barcode.FORMAT_EAN_13 -> "ean_13"
-            Barcode.FORMAT_EAN_8 -> "ean_8"
-            Barcode.FORMAT_ITF -> "itf"
-            Barcode.FORMAT_PDF417 -> "pdf417"
-            Barcode.FORMAT_UPC_A -> "upc_a"
-            Barcode.FORMAT_UPC_E -> "upc_e"
-            else -> "qr_code"
-        }
+        return normalizedBox(rect.left, rect.top, rect.right, rect.bottom, image.width, image.height)
     }
 
     // MARK: - Text Processing
@@ -770,49 +873,54 @@ class DeviceAiPlugin(private val activity: Activity) : Plugin(activity) {
         languageIdentifier.identifyPossibleLanguages(args.text)
             .addOnSuccessListener { identifiedLanguages ->
                 if (identifiedLanguages.isEmpty()) {
-                    invoke.reject("LANGUAGE_IDENTIFICATION_FAILED", "Could not identify language")
+                    invoke.rejectWith(ErrorCode.TEXT_PROCESSING_FAILED, "Could not identify the language")
                     return@addOnSuccessListener
                 }
 
                 val topLanguage = identifiedLanguages.first()
-                val alternatives = JSONArray()
-
-                for (lang in identifiedLanguages.drop(1).take(4)) {
-                    val altObj = JSONObject()
-                    altObj.put("language", lang.languageTag)
-                    altObj.put("confidence", lang.confidence)
-                    alternatives.put(altObj)
+                val alternatives = identifiedLanguages.drop(1).take(MAX_LANGUAGE_ALTERNATIVES).map { language ->
+                    mapOf("language" to language.languageTag, "confidence" to language.confidence)
                 }
 
-                val result = JSObject()
-                result.put("language", topLanguage.languageTag)
-                result.put("confidence", topLanguage.confidence)
-                result.put("alternatives", alternatives)
-                invoke.resolve(result)
+                invoke.resolveObject(
+                    mapOf(
+                        "language" to topLanguage.languageTag,
+                        "confidence" to topLanguage.confidence,
+                        "alternatives" to alternatives,
+                    ),
+                )
             }
             .addOnFailureListener { e ->
-                invoke.reject("LANGUAGE_IDENTIFICATION_FAILED", e.message ?: "Unknown error")
+                invoke.rejectWith(ErrorCode.TEXT_PROCESSING_FAILED, e.message ?: "Language identification failed")
             }
+            .addOnCompleteListener { languageIdentifier.close() }
     }
 
     @Command
     fun textCheckTranslationAvailability(invoke: Invoke) {
         val args = invoke.parseArgs(TextCheckTranslationAvailabilityArgs::class.java)
-        val ret = JSObject()
-        ret.put("status", "unsupported")
-        ret.put("sourceLanguage", args.from)
-        ret.put("targetLanguage", args.to)
-        invoke.resolve(ret)
+        invoke.resolveObject(
+            mapOf(
+                "status" to "unsupported",
+                "sourceLanguage" to args.from,
+                "targetLanguage" to args.to,
+            ),
+        )
     }
 
     @Command
     fun textTranslate(invoke: Invoke) {
-        invoke.reject("FEATURE_NOT_AVAILABLE", "Translation not yet implemented - requires ML Kit Translation model download")
+        invoke.rejectWith(
+            ErrorCode.FEATURE_NOT_AVAILABLE,
+            "Translation is not available on Android",
+            mapOf("feature" to "translation"),
+        )
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
         super.onDestroy(activity)
         speechRecognizer?.destroy()
+        speechRecognizer = null
         textToSpeech?.shutdown()
     }
 }
