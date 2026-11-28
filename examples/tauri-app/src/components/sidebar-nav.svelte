@@ -119,17 +119,18 @@
          font-size: var(--font-size-xs);
       }
 
+      // One stacking context for the whole list, not one for each item: the indicator
+      // then stays behind every item's label while it slides past them, and in front of
+      // the sidebar.
       &-nav {
+         isolation: isolate;
          display: flex;
          flex-wrap: wrap;
          gap: 0.125rem;
       }
 
-      // `isolation` lets the indicator sit behind the label without going behind the
-      // sidebar itself.
       &-navItem {
          position: relative;
-         isolation: isolate;
          display: flex;
          flex: 1 1 9rem;
          align-items: center;
@@ -145,11 +146,8 @@
          cursor: pointer;
          transition:
             background-color var(--duration-fast) var(--easing-standard),
-            color var(--duration-fast) var(--easing-standard),
-            transform var(--duration-fast) var(--easing-standard);
+            color var(--duration-fast) var(--easing-standard);
          user-select: none;
-
-         @include press;
 
          :global(.icon) {
             color: var(--area-strong);

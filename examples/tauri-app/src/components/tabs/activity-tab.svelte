@@ -70,6 +70,8 @@
          background: var(--color-surface);
          box-shadow: var(--shadow-1);
          list-style: none;
+
+         @include enter;
       }
 
       &-item {
@@ -79,7 +81,11 @@
          gap: var(--space-3);
          padding: var(--space-3) 0;
 
-         @include enter;
+         // Entries are added at the top, so the first one is the only one that can be
+         // new. Animating every row would start up to 200 animations when the tab opens.
+         &:first-child {
+            @include enter;
+         }
 
          & + & {
             border-top: 1px solid var(--color-border);

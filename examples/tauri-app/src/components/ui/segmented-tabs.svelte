@@ -77,7 +77,10 @@
 </div>
 
 <style lang='scss'>
+   // One stacking context for the whole list, not one for each tab: the indicator then
+   // stays behind every tab's label while it slides past them, and in front of the track.
    .segmentedTabs {
+      isolation: isolate;
       display: inline-flex;
       align-self: flex-start;
       justify-self: start;
@@ -92,11 +95,8 @@
 
       @include enter;
 
-      // `isolation` lets the indicator sit behind the label without going behind the
-      // track.
       &-tab {
          position: relative;
-         isolation: isolate;
          flex: none;
          min-height: calc(var(--size-control) - var(--space-1));
          padding: 0 var(--space-3);
