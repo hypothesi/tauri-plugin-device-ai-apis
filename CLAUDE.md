@@ -53,18 +53,49 @@ bd close <id>         # Complete work
 
 ## Build & Test
 
-_Add your build and test commands here_
-
 ```bash
-# Example:
-# npm install
-# npm test
+npm ci                  # install JS dependencies (also installs the husky hook)
+npm run build           # clean dist-js/, then bundle guest-js/ with rollup (fails on type errors)
+npm run typecheck       # tsc --noEmit
+npm run lint            # oxlint .
+npm test                # vitest run (tests/**/*.test.ts)
+npm run standards       # what CI enforces: cargo lint-clippy, cargo lint-fmt, oxlint, tsc
+npm run standards:fix   # cargo fix-clippy, cargo fix-fmt, oxlint --fix, oxfmt
+cargo test --locked --workspace --all-targets --all-features
+npm run release:validate -- vX.Y.Z   # version, lockfile, changelog, and README consistency
 ```
+
+`cargo lint-clippy`, `cargo lint-fmt`, `cargo fix-clippy`, and `cargo fix-fmt` are aliases in
+`.cargo/config.toml`. The pre-commit hook runs `npm run standards`. `Cargo.lock` files are
+committed, so run cargo with `--locked` in CI and release scripts. See `RELEASING.md` and
+`workflows-README.md`.
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+* Root crate `tauri-plugin-device-ai-apis` (`src/`): the Tauri plugin. `commands/` holds the
+  command handlers, and `desktop.rs` and `mobile.rs` are the platform adapters. On desktop it
+  calls the `device-ai` crate; on mobile it calls the native plugins.
+* `crates/device-ai`: the Rust crate with the platform implementations. `macos.rs` uses
+  Apple frameworks, `windows.rs` covers Windows, and the Swift bridge in `src/swift/`
+  (FoundationModels and Translation) is compiled by `build.rs` with `swiftc`. Set
+  `DEVICE_AI_REQUIRE_SWIFT_BRIDGE=1` to make a failed Swift compile fail the build.
+* `ios/` (Swift) and `android/` (Kotlin) are the native Tauri mobile plugins.
+* `guest-js/`: the TypeScript API, bundled by rollup into `dist-js/` and published to npm as
+  `@hypothesi/tauri-plugin-device-ai-apis`. `@tauri-apps/api` is a required peer dependency.
+* `permissions/`: Tauri permission and ACL definitions.
+* `examples/tauri-app`: the demo app. It depends on the root package via `file:../../`, so
+  run `npm run build` in the root before building it.
+* Releases publish `device-ai`, then the plugin crate, then the npm package, from a signed
+  `v*` tag (`.github/workflows/release.yml`).
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+* Rust: toolchain `1.89.0` (`rust-toolchain.toml`), Cargo dependencies pinned with `=` exact
+  versions, errors as typed enums with codes (`DeviceAiErrorCode`). Code must compile for
+  macOS, Windows, iOS, and Android, so gate platform code with `cfg(target_os)`.
+* JS: npm only, exact versions in `package.json`, ESM TypeScript with `strict` on.
+* Keep these in step when you change a public API: `guest-js/`, `src/commands/`,
+  `permissions/`, the iOS and Android plugins, and `README.md`.
+* Commits follow Conventional Commits (see `commitlint` rules in the global git rules).
+* Each release bumps every version listed in `RELEASING.md` together and adds a
+  `CHANGELOG.md` entry.
