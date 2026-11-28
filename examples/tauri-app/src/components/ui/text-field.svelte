@@ -68,7 +68,7 @@
       }
 
       &:disabled {
-         background: var(--color-surface-sunken);
+         background: var(--color-inset);
          color: var(--color-text-muted);
       }
 

@@ -83,15 +83,25 @@ export const features = Object.freeze([
    },
 ]);
 
+/** `area` selects the hue in styles/_tokens.scss. */
 export const navItems = Object.freeze([
-   { id: "capabilities", label: "Capabilities", icon: LayoutGrid },
-   { id: "speech", label: "Speech", icon: AudioLines },
-   { id: "vision", label: "Vision", icon: ScanEye },
-   { id: "text", label: "Text", icon: Languages },
-   { id: "llm", label: "Language model", icon: Cpu },
-   { id: "tests", label: "Tests", icon: FlaskConical },
-   { id: "activity", label: "Activity", icon: ScrollText },
+   { id: "capabilities", label: "Capabilities", icon: LayoutGrid, area: "neutral" },
+   { id: "speech", label: "Speech", icon: AudioLines, area: "speech" },
+   { id: "vision", label: "Vision", icon: ScanEye, area: "vision" },
+   { id: "text", label: "Text", icon: Languages, area: "text" },
+   { id: "llm", label: "Language model", icon: Cpu, area: "llm" },
+   { id: "tests", label: "Tests", icon: FlaskConical, area: "neutral" },
+   { id: "activity", label: "Activity", icon: ScrollText, area: "neutral" },
 ]);
+
+/**
+ * @param {string} tabID
+ */
+export function getNavItem(tabID) {
+   return navItems.find((item) => {
+      return item.id === tabID;
+   });
+}
 
 /**
  * @param {string} tab

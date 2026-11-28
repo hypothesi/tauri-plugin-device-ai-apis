@@ -1,76 +1,106 @@
 <script>
    import StatusBadge from './status-badge.svelte';
-   import { countAvailable } from '../../lib/capabilities.svelte.js';
+   import { countAvailable, device } from '../../lib/capabilities.svelte.js';
 
    /**
     * @type {{
     *    title: string,
     *    description: string,
+    *    icon?: import('svelte').Component<any>,
     *    featureKeys?: readonly string[],
     *    actions?: import('svelte').Snippet,
+    *    figure?: import('svelte').Snippet,
     * }}
     */
-   let { title, description, featureKeys = [], actions } = $props();
+   let { title, description, icon: IconComponent, featureKeys = [], actions, figure } = $props();
 
    const count = $derived(featureKeys.length ? countAvailable(featureKeys) : null),
-         tone = $derived.by(() => {
-            if (!count) {
-               return 'neutral';
+         availability = $derived.by(() => {
+            // In the browser preview the banner already says native features are missing.
+            if (!count || !device.platform.isTauri) {
+               return null;
             }
 
             if (count.available === count.total) {
-               return 'success';
+               return { tone: 'success', label: 'Available' };
             }
 
-            return count.available === 0 ? 'danger' : 'warning';
+            if (count.available === 0) {
+               return { tone: 'neutral', label: 'Unavailable here' };
+            }
+
+            return { tone: 'warning', label: `${count.available} of ${count.total} available` };
          });
 </script>
 
 <header class='pageHeader'>
-   <div class='pageHeader-text'>
-      <div class='pageHeader-titleRow'>
-         <h1 class='pageHeader-title' tabindex='-1'>{title}</h1>
-         {#if count}
-            <StatusBadge
-               {tone}
-               label={`${count.available} of ${count.total} available on this device`}
-            />
-         {/if}
+   <div class='pageHeader-main'>
+      {#if IconComponent}
+         <span class='pageHeader-mark' aria-hidden='true'><IconComponent size={18} /></span>
+      {/if}
+      <div class='pageHeader-text'>
+         <div class='pageHeader-titleRow'>
+            <h1 class='pageHeader-title' tabindex='-1'>{title}</h1>
+            {#if availability}
+               <StatusBadge tone={availability.tone} label={availability.label} />
+            {/if}
+         </div>
+         <p class='pageHeader-description'>{description}</p>
       </div>
-      <p class='pageHeader-description'>{description}</p>
+      {#if figure}
+         <div class='pageHeader-figure'>{@render figure()}</div>
+      {/if}
+      {#if actions}
+         <div class='pageHeader-actions'>{@render actions()}</div>
+      {/if}
    </div>
-
-   {#if actions}
-      <div class='pageHeader-actions'>{@render actions()}</div>
-   {/if}
+   <span class='pageHeader-rule' aria-hidden='true'><span class='pageHeader-ruleLead'></span></span>
 </header>
 
 <style lang='scss'>
    .pageHeader {
       display: flex;
-      flex-wrap: wrap;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: var(--space-3);
+      flex-direction: column;
+      gap: var(--space-4);
+
+      &-main {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-3) var(--space-4);
+      }
+
+      &-mark {
+         display: grid;
+         flex: none;
+         place-items: center;
+         width: var(--size-mark);
+         height: var(--size-mark);
+         border-radius: var(--radius-md);
+         background: var(--area-subtle);
+         color: var(--area-strong);
+      }
 
       &-text {
          display: flex;
-         flex: 1 1 20rem;
+         flex: 1 1 14rem;
          flex-direction: column;
-         gap: var(--space-1);
+         gap: 0.125rem;
+         min-width: 0;
       }
 
       &-titleRow {
          display: flex;
          flex-wrap: wrap;
          align-items: center;
-         gap: var(--space-2) var(--space-3);
+         gap: var(--space-1) var(--space-3);
       }
 
       &-title {
-         font-size: var(--font-size-2xl);
-         font-weight: var(--font-weight-semibold);
-         letter-spacing: -0.01em;
+         font-size: var(--font-size-3xl);
+         font-weight: var(--font-weight-bold);
+         letter-spacing: var(--tracking-tight);
+         line-height: 1.15;
 
          // Focus lands here only programmatically after navigation; the heading is not a
          // control, so it needs no ring.
@@ -80,14 +110,28 @@
       }
 
       &-description {
-         max-width: 70ch;
          color: var(--color-text-muted);
          font-size: var(--font-size-lg);
       }
 
+      &-figure,
       &-actions {
          display: flex;
+         align-items: center;
          gap: var(--space-2);
+      }
+
+      // A hairline under the header with a short lead in the area color: the one
+      // decorative detail, repeated on every page.
+      &-rule {
+         display: flex;
+         height: 1px;
+         background: var(--color-border);
+      }
+
+      &-ruleLead {
+         width: var(--size-rule-lead);
+         background: var(--area-solid);
       }
    }
 </style>

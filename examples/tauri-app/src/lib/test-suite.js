@@ -252,6 +252,10 @@ const API_TESTS = [
       name: "Check language model availability",
       api: "llm.checkAvailability",
       run: async () => {
+         if (!isTauri()) {
+            return { status: "skipped", details: "Needs the native app." };
+         }
+
          const availability = await llm.checkAvailability();
 
          if (typeof availability.available !== "boolean") {

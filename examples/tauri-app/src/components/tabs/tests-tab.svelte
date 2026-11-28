@@ -4,6 +4,7 @@
    import CircleMinus from '@lucide/svelte/icons/circle-minus';
    import CircleX from '@lucide/svelte/icons/circle-x';
    import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+   import FlaskConical from '@lucide/svelte/icons/flask-conical';
    import Play from '@lucide/svelte/icons/play';
    import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
    import { onMount } from 'svelte';
@@ -11,8 +12,7 @@
    import Button from '../ui/button.svelte';
    import InlineError from '../ui/inline-error.svelte';
    import Page from '../ui/page.svelte';
-   import Panel from '../ui/panel.svelte';
-   import StatusBadge from '../ui/status-badge.svelte';
+   import SegmentMeter from '../ui/segment-meter.svelte';
    import { log } from '../../lib/activity-log.svelte.js';
    import { device } from '../../lib/capabilities.svelte.js';
    import { describeError } from '../../lib/errors.js';
@@ -22,11 +22,20 @@
 
    const STATUS_DISPLAY = Object.freeze({
       pending: { label: 'Queued', tone: 'neutral', icon: CircleDashed },
-      running: { label: 'Running', tone: 'info', icon: LoaderCircle },
+      running: { label: 'Running', tone: 'area', icon: LoaderCircle },
       pass: { label: 'Pass', tone: 'success', icon: CircleCheck },
       fail: { label: 'Fail', tone: 'danger', icon: CircleX },
       error: { label: 'Error', tone: 'danger', icon: TriangleAlert },
       skipped: { label: 'Skipped', tone: 'warning', icon: CircleMinus },
+   });
+
+   const SEGMENT_TONES = Object.freeze({
+      pending: 'off',
+      running: 'pending',
+      pass: 'success',
+      fail: 'danger',
+      error: 'danger',
+      skipped: 'warning',
    });
 
    /** @type {import('../../lib/test-suite.js').TestCase[]} */
@@ -41,7 +50,11 @@
 
    const counts = $derived(summarizeResults(results)),
          failedCount = $derived(counts.fail + counts.error),
-         summaryTone = $derived(failedCount > 0 ? 'danger' : 'success');
+         segments = $derived(
+            results.map((result) => {
+               return { key: result.id, tone: SEGMENT_TONES[result.status] };
+            }),
+         );
 
    async function run() {
       if (isRunning) {
@@ -91,87 +104,106 @@
 
 <Page
    title='Tests'
-   description='Calls each plugin API that needs no user input, using the bundled samples, and checks the answers. Features this device lacks are skipped, not failed.'
+   description='Every API that needs no input, run against the bundled samples.'
+   icon={FlaskConical}
    layout='stack'
 >
-   <Panel title='Test suite' description={`${results.length} tests: API checks first, then one test per sample in public/samples/manifest.json.`}>
-      {#snippet actions()}
-         <Button
-            variant='primary'
-            icon={Play}
-            label={hasRun ? 'Run again' : 'Run tests'}
-            pendingLabel={`Running ${counts.pass + counts.fail + counts.error + counts.skipped + 1} of ${results.length}`}
-            isPending={isRunning}
-            disabled={results.length === 0}
-            data-action='run-tests'
-            onclick={run}
-         />
-      {/snippet}
-
-      {#if loadError}
-         <InlineError error={loadError} />
-      {/if}
-
-      <p class='tests-summary' role='status' data-testid='test-summary' data-state={isRunning ? 'running' : hasRun ? 'done' : 'idle'}>
-         {#if hasRun && !isRunning}
-            <StatusBadge
-               tone={summaryTone}
-               label={failedCount > 0 ? `${failedCount} of ${results.length} failed` : 'All runnable tests passed'}
-            />
-            <span class='tests-counts'>
-               {counts.pass} passed, {counts.fail} failed, {counts.error} errors, {counts.skipped} skipped
-            </span>
-         {:else if isRunning}
-            <span class='tests-counts'>Running...</span>
-         {:else}
-            <span class='tests-counts'>Not run yet.</span>
+   {#snippet figure()}
+      <div class='tests-figure' role='status' data-testid='test-summary' data-state={isRunning ? 'running' : hasRun ? 'done' : 'idle'}>
+         <span class='tests-figureValue'>
+            {#if hasRun || isRunning}
+               {counts.pass}
+               <span class='tests-figureTotal'>of {results.length} passed</span>
+            {:else}
+               <span class='tests-figureTotal'>{results.length} tests</span>
+            {/if}
+         </span>
+         {#if results.length}
+            <SegmentMeter {segments} label={`${counts.pass} passed, ${failedCount} failed, ${counts.skipped} skipped`} />
          {/if}
-      </p>
+      </div>
+   {/snippet}
+   {#snippet actions()}
+      <Button
+         variant='primary'
+         icon={Play}
+         label={hasRun ? 'Run again' : 'Run tests'}
+         pendingLabel={`Running ${counts.pass + counts.fail + counts.error + counts.skipped + 1} of ${results.length}`}
+         isPending={isRunning}
+         disabled={results.length === 0}
+         data-action='run-tests'
+         onclick={run}
+      />
+   {/snippet}
 
-      <ol class='tests-list'>
-         {#each results as result (result.id)}
-            {@const display = hasRun || isRunning ? STATUS_DISPLAY[result.status] : null}
-            <li class='tests-item' data-test-id={result.id} data-status={result.status}>
-               <div class='tests-itemStatus'>
-                  {#if display}
-                     <StatusBadge
-                        tone={display.tone}
-                        icon={display.icon}
-                        label={display.label}
-                        iconClass={result.status === 'running' ? 'icon icon--spin' : 'icon'}
-                     />
-                  {:else}
-                     <StatusBadge label='Not run' />
-                  {/if}
-               </div>
-               <div class='tests-itemBody'>
-                  <p class='tests-itemName'>
-                     {result.name}
-                     <code>{result.api}()</code>
-                  </p>
-                  {#if result.details}
-                     <p class='tests-itemDetails'>{result.details}</p>
-                  {/if}
-               </div>
-               {#if result.durationMs !== null}
-                  <span class='tests-itemDuration'>{formatDuration(result.durationMs)}</span>
+   {#if loadError}
+      <InlineError error={loadError} />
+   {/if}
+
+   {#if hasRun && !isRunning && (failedCount > 0 || counts.skipped > 0)}
+      <p class='tests-note'>
+         {failedCount} failed, {counts.skipped} skipped. Skipped tests cover features this device does not have.
+      </p>
+   {/if}
+
+   <ol class='tests-list'>
+      {#each results as result (result.id)}
+         {@const display = hasRun || isRunning ? STATUS_DISPLAY[result.status] : null}
+         <li class='tests-item' data-test-id={result.id} data-status={result.status}>
+            <div class={['tests-itemStatus', display && `tests-itemStatus--${display.tone}`]}>
+               {#if display}
+                  <display.icon class={result.status === 'running' ? 'icon icon--spin' : 'icon'} aria-hidden='true' />
+                  {display.label}
+               {:else}
+                  <CircleDashed class='icon' aria-hidden='true' />
+                  <span class='sr-only'>Not run</span>
                {/if}
-            </li>
-         {/each}
-      </ol>
-   </Panel>
+            </div>
+            <div class='tests-itemBody'>
+               <p class='tests-itemName'>
+                  {result.name}
+                  <code>{result.api}()</code>
+               </p>
+               {#if result.details}
+                  <p class='tests-itemDetails'>{result.details}</p>
+               {/if}
+            </div>
+            {#if result.durationMs !== null}
+               <span class='tests-itemDuration'>{formatDuration(result.durationMs)}</span>
+            {/if}
+         </li>
+      {/each}
+   </ol>
 </Page>
 
 <style lang='scss'>
    .tests {
-      &-summary {
+      &-figure {
          display: flex;
-         flex-wrap: wrap;
-         align-items: center;
-         gap: var(--space-2) var(--space-3);
+         flex-direction: column;
+         align-items: flex-end;
+         gap: var(--space-2);
       }
 
-      &-counts {
+      &-figureValue {
+         display: flex;
+         align-items: baseline;
+         gap: var(--space-2);
+         font-size: var(--font-size-3xl);
+         font-weight: var(--font-weight-bold);
+         font-variant-numeric: tabular-nums;
+         letter-spacing: var(--tracking-tight);
+         line-height: 1;
+      }
+
+      &-figureTotal {
+         color: var(--color-text-faint);
+         font-size: var(--font-size-lg);
+         font-weight: var(--font-weight-medium);
+         letter-spacing: 0;
+      }
+
+      &-note {
          color: var(--color-text-muted);
       }
 
@@ -181,7 +213,9 @@
          padding: 0;
          margin: 0;
          border: 1px solid var(--color-border);
-         border-radius: var(--radius-md);
+         border-radius: var(--radius-lg);
+         background: var(--color-surface);
+         box-shadow: var(--shadow-1);
          list-style: none;
       }
 
@@ -192,7 +226,7 @@
          flex-wrap: wrap;
          align-items: baseline;
          gap: var(--space-2) var(--space-3);
-         padding: var(--space-3);
+         padding: var(--space-3) var(--space-4);
 
          & + & {
             border-top: 1px solid var(--color-border);
@@ -200,7 +234,30 @@
       }
 
       &-itemStatus {
-         flex: 0 0 6.5rem;
+         display: flex;
+         flex: 0 0 5.5rem;
+         align-items: center;
+         gap: var(--space-2);
+         align-self: center;
+         color: var(--color-text-faint);
+         font-size: var(--font-size-sm);
+         font-weight: var(--font-weight-medium);
+
+         &--area {
+            color: var(--area-strong);
+         }
+
+         &--success {
+            color: var(--color-success);
+         }
+
+         &--warning {
+            color: var(--color-warning);
+         }
+
+         &--danger {
+            color: var(--color-danger);
+         }
       }
 
       &-itemBody {
@@ -219,19 +276,20 @@
          font-weight: var(--font-weight-medium);
 
          code {
-            color: var(--color-accent-text);
-            font-size: var(--font-size-sm);
+            color: var(--color-text-faint);
+            font-size: var(--font-size-xs);
             font-weight: var(--font-weight-regular);
          }
       }
 
       &-itemDetails {
-         color: var(--color-text-muted);
+         color: var(--color-text-faint);
+         font-size: var(--font-size-sm);
          overflow-wrap: anywhere;
       }
 
       &-itemDuration {
-         color: var(--color-text-muted);
+         color: var(--color-text-faint);
          font-variant-numeric: tabular-nums;
          font-size: var(--font-size-sm);
       }

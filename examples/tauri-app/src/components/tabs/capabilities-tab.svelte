@@ -1,15 +1,14 @@
 <script>
-   import CircleCheck from '@lucide/svelte/icons/circle-check';
-   import CircleMinus from '@lucide/svelte/icons/circle-minus';
+   import ArrowRight from '@lucide/svelte/icons/arrow-right';
+   import LayoutGrid from '@lucide/svelte/icons/layout-grid';
    import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 
    import Button from '../ui/button.svelte';
    import InlineError from '../ui/inline-error.svelte';
    import Page from '../ui/page.svelte';
-   import Panel from '../ui/panel.svelte';
-   import StatusBadge from '../ui/status-badge.svelte';
+   import SegmentMeter from '../ui/segment-meter.svelte';
    import { device, loadCapabilities } from '../../lib/capabilities.svelte.js';
-   import { features, navItems } from '../../lib/demo-config.js';
+   import { features, getNavItem, navItems } from '../../lib/demo-config.js';
 
    /** @type {{ onNavigate: (tabID: string) => void }} */
    let { onNavigate } = $props();
@@ -19,6 +18,7 @@
          return {
             tab: item.id,
             label: item.label,
+            area: item.area,
             features: features.filter((feature) => {
                return feature.tab === item.id;
             }),
@@ -29,87 +29,88 @@
       });
 
    const availableCount = $derived(
-      features.filter((feature) => {
-         return device.capabilities?.[feature.key]?.available;
-      }).length,
-   );
+            features.filter((feature) => {
+               return device.capabilities?.[feature.key]?.available;
+            }).length,
+         ),
+         segments = $derived(
+            features.map((feature) => {
+               return {
+                  key: feature.key,
+                  tone: device.capabilities?.[feature.key]?.available ? 'on' : 'off',
+                  area: getNavItem(feature.tab)?.area,
+               };
+            }),
+         );
 
-   const webFallbacks = $derived([
-      { label: 'Web Speech recognition', isAvailable: device.platform.hasWebSpeechRecognition },
-      { label: 'Web Speech synthesis', isAvailable: device.platform.hasWebSpeechSynthesis },
-      { label: 'BarcodeDetector', isAvailable: device.platform.hasBarcodeDetection },
-   ]);
+   /**
+    * One muted line of qualifiers instead of a pill for each.
+    *
+    * @param {import('@hypothesi/tauri-plugin-device-ai-apis').FeatureStatus | undefined} status
+    */
+   function describeQualifiers(status) {
+      if (!status) {
+         return '';
+      }
 
-   /** @param {string[]} languages */
-   function summarizeLanguages(languages) {
-      return languages.length === 1 ? '1 language' : `${languages.length} languages`;
+      // "Unavailable" already says it; the preview banner explains the browser case once.
+      if (!status.available) {
+         return '';
+      }
+
+      const languages = status.supportedLanguages?.length;
+
+      return [
+         status.onDevice ? 'On device' : 'Cloud',
+         status.requiresPermission && 'needs permission',
+         languages && `${languages} ${languages === 1 ? 'language' : 'languages'}`,
+      ]
+         .filter(Boolean)
+         .join(' · ');
    }
 </script>
 
-<Page
-   title='Capabilities'
-   description='What the plugin reports for this device. Each feature links to the tab that demonstrates it.'
->
+<Page title='Capabilities' description='What getCapabilities() reports for this device.' icon={LayoutGrid}>
+   {#snippet figure()}
+      {#if device.capabilities}
+         <div class='capabilities-figure' data-testid='capability-count'>
+            <span class='capabilities-figureValue'>
+               {availableCount}
+               <span class='capabilities-figureTotal'>of {features.length} available</span>
+            </span>
+            <SegmentMeter {segments} label={`${availableCount} of ${features.length} features available`} />
+         </div>
+      {/if}
+   {/snippet}
    {#snippet actions()}
       <Button
+         variant='ghost'
          icon={RefreshCw}
-         label='Refresh'
-         pendingLabel='Refreshing'
+         ariaLabel='Refresh capabilities'
+         title='Refresh'
          isPending={device.isLoading}
          onclick={loadCapabilities}
       />
    {/snippet}
 
-   <Panel title='This device' api='getCapabilities' class='capabilities-summary'>
-      {#if device.error}
-         <InlineError error={device.error} />
-      {:else}
-         <dl class='capabilities-facts'>
-            <div class='capabilities-fact'>
-               <dt>Features available</dt>
-               <dd class='capabilities-count' data-testid='capability-count'>
-                  {#if device.capabilities}
-                     <span class='capabilities-countValue'>{availableCount}</span>
-                     <span class='capabilities-countTotal'>of {features.length}</span>
-                  {:else}
-                     <span class='capabilities-countTotal'>Loading</span>
-                  {/if}
-               </dd>
-            </div>
-            <div class='capabilities-fact'>
-               <dt>Runtime</dt>
-               <dd>{device.platform.isTauri ? 'Tauri, native plugin commands' : 'Browser, web API fallbacks only'}</dd>
-            </div>
-            {#if !device.platform.isTauri}
-               <div class='capabilities-fact'>
-                  <dt>Web APIs</dt>
-                  <dd class='capabilities-webApis'>
-                     {#each webFallbacks as fallback (fallback.label)}
-                        <StatusBadge
-                           tone={fallback.isAvailable ? 'success' : 'neutral'}
-                           label={fallback.label}
-                        />
-                     {/each}
-                  </dd>
-               </div>
-            {/if}
-         </dl>
-      {/if}
-   </Panel>
+   {#if device.error}
+      <InlineError error={device.error} />
+   {/if}
 
    {#each groups as group (group.tab)}
-      <Panel title={group.label}>
-         {#snippet actions()}
-            <Button
-               size='sm'
-               variant='ghost'
-               label='Open'
-               aria-label={`Open the ${group.label} tab`}
-               onclick={() => {
-                  onNavigate(group.tab);
-               }}
-            />
-         {/snippet}
+      <section class={['capabilities-group', `area--${group.area}`]} aria-labelledby={`capabilities-${group.tab}`}>
+         <button
+            type='button'
+            class='capabilities-groupTitle'
+            id={`capabilities-${group.tab}`}
+            onclick={() => {
+               onNavigate(group.tab);
+            }}
+         >
+            {group.label}
+            <ArrowRight size={14} aria-hidden='true' />
+            <span class='sr-only'>, open tab</span>
+         </button>
 
          <ul class='capabilities-list'>
             {#each group.features as feature (feature.key)}
@@ -118,118 +119,124 @@
                   <feature.icon class='icon capabilities-itemIcon' aria-hidden='true' />
                   <div class='capabilities-itemText'>
                      <span class='capabilities-itemLabel'>{feature.label}</span>
-                     <code class='capabilities-itemKey'>{feature.key}</code>
-                  </div>
-                  <div class='capabilities-itemTags'>
-                     {#if status?.available}
-                        {#if !status.onDevice}
-                           <StatusBadge tone='warning' label='Cloud' />
-                        {/if}
-                        {#if status.requiresPermission}
-                           <StatusBadge tone='info' label='Needs permission' />
-                        {/if}
-                        {#if status.supportedLanguages?.length}
-                           <StatusBadge label={summarizeLanguages(status.supportedLanguages)} />
-                        {/if}
-                     {/if}
-                     {#if status}
-                        <StatusBadge
-                           tone={status.available ? 'success' : 'neutral'}
-                           icon={status.available ? CircleCheck : CircleMinus}
-                           label={status.available ? 'Available' : 'Unavailable'}
-                        />
+                     {#if describeQualifiers(status)}
+                        <span class='capabilities-itemQualifiers'>{describeQualifiers(status)}</span>
                      {/if}
                   </div>
+                  <span class='capabilities-itemStatus'>
+                     <span class='capabilities-dot' aria-hidden='true'></span>
+                     {status ? (status.available ? 'Available' : 'Unavailable') : '...'}
+                  </span>
                </li>
             {/each}
          </ul>
-      </Panel>
+      </section>
    {/each}
 </Page>
 
 <style lang='scss'>
    .capabilities {
-      &-facts {
-         display: flex;
-         flex-wrap: wrap;
-         gap: var(--space-4) var(--space-7);
-         margin: 0;
-      }
-
-      &-fact {
+      &-figure {
          display: flex;
          flex-direction: column;
-         gap: var(--space-1);
-
-         dt {
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-         }
-
-         dd {
-            margin: 0;
-            font-weight: var(--font-weight-medium);
-         }
+         align-items: flex-end;
+         gap: var(--space-2);
       }
 
-      &-count {
+      &-figureValue {
          display: flex;
          align-items: baseline;
-         gap: var(--space-1);
-      }
-
-      &-countValue {
-         font-size: var(--font-size-2xl);
-         font-weight: var(--font-weight-semibold);
+         gap: var(--space-2);
+         font-size: var(--font-size-3xl);
+         font-weight: var(--font-weight-bold);
          font-variant-numeric: tabular-nums;
+         letter-spacing: var(--tracking-tight);
          line-height: 1;
       }
 
-      &-countTotal {
-         color: var(--color-text-muted);
+      &-figureTotal {
+         color: var(--color-text-faint);
          font-size: var(--font-size-lg);
-         font-weight: var(--font-weight-regular);
+         font-weight: var(--font-weight-medium);
+         letter-spacing: 0;
       }
 
-      &-webApis {
+      &-group {
          display: flex;
-         flex-wrap: wrap;
-         gap: var(--space-1);
+         flex-direction: column;
+         gap: var(--space-2);
+         min-width: 0;
+         padding: var(--space-4) var(--space-5) var(--space-3);
+         border: 1px solid var(--color-border);
+         border-top: 2px solid var(--area-solid);
+         border-radius: var(--radius-lg);
+         background: var(--color-surface);
+         box-shadow: var(--shadow-1);
+      }
+
+      &-groupTitle {
+         display: inline-flex;
+         align-items: center;
+         align-self: flex-start;
+         gap: var(--space-2);
+         padding: 0;
+         border: 0;
+         background: none;
+         color: var(--color-text);
+         font-size: var(--font-size-lg);
+         font-weight: var(--font-weight-semibold);
+         cursor: pointer;
+
+         :global(.icon) {
+            color: var(--color-text-faint);
+            transition: transform var(--duration-fast) var(--easing-standard);
+         }
+
+         @include hover {
+            color: var(--area-strong);
+
+            :global(.icon) {
+               color: var(--area-strong);
+               transform: translateX(2px);
+            }
+         }
       }
 
       &-list {
          display: flex;
          flex-direction: column;
          padding: 0;
-         margin: calc(var(--space-2) * -1) 0;
+         margin: 0;
          list-style: none;
       }
 
       &-item {
          display: flex;
-         flex-wrap: wrap;
          align-items: center;
-         gap: var(--space-2) var(--space-3);
-         min-height: calc(var(--size-control) + var(--space-2));
-         padding: var(--space-2) 0;
+         gap: var(--space-3);
+         padding: var(--space-3) 0;
 
          & + & {
             border-top: 1px solid var(--color-border);
          }
 
-         &[data-available='false'] {
-            color: var(--color-text-muted);
+         :global(.capabilities-itemIcon) {
+            color: var(--area-strong);
          }
 
-         :global(.capabilities-itemIcon) {
-            color: var(--color-text-muted);
+         &[data-available='false'] {
+            :global(.capabilities-itemIcon),
+            .capabilities-itemLabel {
+               color: var(--color-text-faint);
+            }
          }
       }
 
       &-itemText {
          display: flex;
-         flex: 1 1 8rem;
+         flex: 1;
          flex-direction: column;
+         gap: 0.125rem;
          min-width: 0;
       }
 
@@ -237,24 +244,33 @@
          font-weight: var(--font-weight-medium);
       }
 
-      &-itemKey {
+      &-itemQualifiers {
+         color: var(--color-text-faint);
+         font-size: var(--font-size-sm);
+      }
+
+      &-itemStatus {
+         display: inline-flex;
+         flex: none;
+         align-items: center;
+         gap: var(--space-2);
          color: var(--color-text-muted);
-         font-size: var(--font-size-xs);
+         font-size: var(--font-size-sm);
+
+         [data-available='true'] > & {
+            color: var(--color-success);
+         }
       }
 
-      // Badges stay right-aligned on the label's line and wrap among themselves first;
-      // the whole group drops below the label only when the row is too narrow.
-      &-itemTags {
-         display: flex;
-         flex: 0 1 auto;
-         flex-wrap: wrap;
-         justify-content: flex-end;
-         gap: var(--space-1);
-         margin-inline-start: auto;
-      }
-   }
+      &-dot {
+         width: 0.4375rem;
+         height: 0.4375rem;
+         border-radius: var(--radius-pill);
+         background: var(--color-border-strong);
 
-   :global(.capabilities-summary) {
-      grid-column: 1 / -1;
+         [data-available='true'] & {
+            background: var(--color-success);
+         }
+      }
    }
 </style>

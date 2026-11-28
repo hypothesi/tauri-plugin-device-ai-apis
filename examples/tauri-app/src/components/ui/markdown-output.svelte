@@ -24,6 +24,7 @@
 
 <style lang='scss'>
    .markdownOutput {
+      font-size: var(--font-size-result);
       overflow-wrap: anywhere;
       line-height: var(--line-height-prose);
 
@@ -80,7 +81,7 @@
       }
 
       :global(a) {
-         color: var(--color-accent-text);
+         color: var(--area-strong);
          text-decoration: underline;
          cursor: default;
       }

@@ -109,12 +109,13 @@
       }
 
       &--primary {
-         background: var(--color-accent);
-         color: var(--color-text-inverse);
+         background: var(--area-solid);
+         color: var(--area-on);
+         font-weight: var(--font-weight-semibold);
 
          &:not(:disabled):not(.button--pending) {
             @include hover {
-               background: var(--color-accent-hover);
+               background: var(--area-strong);
             }
          }
       }
@@ -125,9 +126,9 @@
          box-shadow: var(--shadow-1);
 
          &[aria-pressed='true'] {
-            border-color: var(--color-accent);
-            background: var(--color-accent-subtle);
-            color: var(--color-accent-text);
+            border-color: var(--area-solid);
+            background: var(--area-subtle);
+            color: var(--area-strong);
          }
 
          &:not(:disabled):not(.button--pending) {
@@ -139,6 +140,11 @@
 
       &--ghost {
          color: var(--color-text-muted);
+
+         &[aria-pressed='true'] {
+            background: var(--area-subtle);
+            color: var(--area-strong);
+         }
 
          &:not(:disabled):not(.button--pending) {
             @include hover {

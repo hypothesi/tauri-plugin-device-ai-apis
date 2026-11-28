@@ -2,7 +2,7 @@
    /**
     * @type {{
     *    label: string,
-    *    tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger',
+    *    tone?: 'neutral' | 'area' | 'success' | 'warning' | 'danger',
     *    icon?: import('svelte').Component<any>,
     *    iconClass?: string,
     *    [key: string]: unknown,
@@ -40,9 +40,10 @@
          background: currentcolor;
       }
 
-      &--info {
-         background: var(--color-accent-subtle);
-         color: var(--color-accent-text);
+
+      &--area {
+         background: var(--area-subtle);
+         color: var(--area-strong);
       }
 
       &--success {

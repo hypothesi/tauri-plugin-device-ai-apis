@@ -8,6 +8,9 @@
    const COPIED_FEEDBACK_MS = 1500;
 
    /**
+    * A result inside a panel. The children are the result itself and should be the most
+    * prominent thing in the panel; the label and metadata stay small beside it.
+    *
     * @type {{
     *    title: string,
     *    meta?: readonly (string | false | null | undefined)[],
@@ -53,7 +56,8 @@
                size='sm'
                variant='ghost'
                icon={isCopied ? Check : Copy}
-               label={isCopied ? 'Copied' : 'Copy'}
+               ariaLabel={isCopied ? 'Copied' : 'Copy'}
+               title={isCopied ? 'Copied' : 'Copy'}
                onclick={copy}
             />
          {/if}
@@ -62,7 +66,8 @@
                size='sm'
                variant='ghost'
                icon={Braces}
-               label='JSON'
+               ariaLabel='Show JSON'
+               title='Show JSON'
                aria-pressed={isShowingRaw}
                onclick={() => {
                   isShowingRaw = !isShowingRaw;
@@ -83,23 +88,29 @@
 
 <style lang='scss'>
    .resultBlock {
-      overflow: hidden;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      background: var(--color-surface-sunken);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4) var(--space-4);
+      border-inline-start: 2px solid var(--area-solid);
+      border-start-end-radius: var(--radius-md);
+      border-end-end-radius: var(--radius-md);
+      background: var(--color-inset);
 
       &-header {
          display: flex;
          flex-wrap: wrap;
          align-items: center;
-         gap: var(--space-2) var(--space-3);
-         padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-         border-bottom: 1px solid var(--color-border);
+         gap: var(--space-1) var(--space-3);
+         min-height: calc(var(--size-control) - var(--space-2));
       }
 
       &-title {
-         font-size: var(--font-size-md);
+         color: var(--area-strong);
+         font-size: var(--font-size-xs);
          font-weight: var(--font-weight-semibold);
+         letter-spacing: var(--tracking-caps);
+         text-transform: uppercase;
       }
 
       &-meta {
@@ -108,7 +119,7 @@
          gap: var(--space-1) var(--space-3);
          padding: 0;
          margin: 0;
-         color: var(--color-text-muted);
+         color: var(--color-text-faint);
          font-size: var(--font-size-sm);
          font-variant-numeric: tabular-nums;
          list-style: none;
@@ -124,7 +135,6 @@
          display: flex;
          flex-direction: column;
          gap: var(--space-3);
-         padding: var(--space-3);
       }
 
       &-raw {

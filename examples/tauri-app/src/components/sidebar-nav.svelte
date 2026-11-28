@@ -1,7 +1,4 @@
 <script>
-   import CircleCheck from '@lucide/svelte/icons/circle-check';
-   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-
    import { activityLog } from '../lib/activity-log.svelte.js';
    import { device } from '../lib/capabilities.svelte.js';
    import { navItems } from '../lib/demo-config.js';
@@ -34,7 +31,7 @@
          {#each navItems as item (item.id)}
             <button
                type='button'
-               class={['sidebar-navItem', { 'sidebar-navItem--active': activeTab === item.id }]}
+               class={['sidebar-navItem', `area--${item.area}`, { 'sidebar-navItem--active': activeTab === item.id }]}
                aria-current={activeTab === item.id ? 'page' : undefined}
                data-nav={item.id}
                onclick={() => {
@@ -54,8 +51,8 @@
 
       <div class='sidebar-footer'>
          <p class='sidebar-status' role='status' data-status={currentTask ? 'busy' : 'idle'}>
+            <span class='sidebar-light' aria-hidden='true'></span>
             {#if currentTask}
-               <LoaderCircle class='icon icon--spin' aria-hidden='true' />
                <span class='sidebar-statusText'>
                   <code>{currentTask.label}</code>
                   {#if extraTaskCount}
@@ -63,12 +60,11 @@
                   {/if}
                </span>
             {:else}
-               <CircleCheck class='icon sidebar-idleIcon' aria-hidden='true' />
                <span class='sidebar-statusText'>Idle</span>
             {/if}
          </p>
          <p class='sidebar-runtime'>
-            {device.platform.isTauri ? 'Tauri runtime, native plugin' : 'Browser, web API fallbacks'}
+            {device.platform.isTauri ? 'Native plugin' : 'Browser preview'}
          </p>
       </div>
    </div>
@@ -103,11 +99,15 @@
 
       &-brandName {
          font-size: var(--font-size-lg);
-         font-weight: var(--font-weight-semibold);
+         font-weight: var(--font-weight-bold);
+         letter-spacing: var(--tracking-tight);
       }
 
       &-brandPackage {
-         color: var(--color-text-muted);
+         overflow: hidden;
+         color: var(--color-text-faint);
+         text-overflow: ellipsis;
+         white-space: nowrap;
          font-family: var(--font-family-mono);
          font-size: var(--font-size-xs);
       }
@@ -134,18 +134,22 @@
          cursor: pointer;
          user-select: none;
 
+         :global(.icon) {
+            color: var(--area-strong);
+         }
+
          @include hover {
             background: var(--color-surface-hover);
             color: var(--color-text);
          }
 
          &--active {
-            background: var(--color-accent-subtle);
-            color: var(--color-accent-text);
+            background: var(--area-subtle);
+            color: var(--color-text);
+            font-weight: var(--font-weight-semibold);
 
             @include hover {
-               background: var(--color-accent-subtle);
-               color: var(--color-accent-text);
+               background: var(--area-subtle);
             }
          }
       }
@@ -179,11 +183,27 @@
          gap: var(--space-2);
 
          &[data-status='busy'] {
-            color: var(--color-accent-text);
+            color: var(--color-text);
          }
+      }
 
-         :global(.sidebar-idleIcon) {
-            color: var(--color-success);
+      // The status "signal light": steady green when idle, pulsing while a call runs.
+      &-light {
+         flex: none;
+         width: 0.5rem;
+         height: 0.5rem;
+         border-radius: var(--radius-pill);
+         background: var(--color-success);
+         box-shadow: 0 0 0 3px var(--color-success-subtle);
+
+         [data-status='busy'] > & {
+            background: var(--color-warning);
+            box-shadow: 0 0 0 3px var(--color-warning-subtle);
+            animation: pulse var(--duration-signal) ease-in-out infinite;
+
+            @media (prefers-reduced-motion: reduce) {
+               animation: none;
+            }
          }
       }
 
@@ -197,6 +217,12 @@
 
       &-runtime {
          color: var(--color-text-muted);
+      }
+   }
+
+   @keyframes pulse {
+      50% {
+         opacity: 0.35;
       }
    }
 

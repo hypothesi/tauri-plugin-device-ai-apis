@@ -28,6 +28,9 @@
       { value: 'contentTagging', label: 'Content tagging' },
    ]);
 
+   /** @type {{ unavailable?: string }} */
+   let { unavailable = '' } = $props();
+
    const generate = new Operation('llm.generate'),
          stream = new Operation('llm.generateStream');
 
@@ -64,7 +67,16 @@
             }),
          ),
          isBusy = $derived(generate.isPending || stream.isPending),
-         isReady = $derived(Boolean(prompt.trim()) && (!needsImage || image !== null));
+         isReady = $derived(Boolean(prompt.trim()) && (!needsImage || image !== null) && !unavailable),
+         toolSummary = $derived(
+            selectedTools.length
+               ? `Tools: ${selectedTools
+                    .map((tool) => {
+                       return tool.label;
+                    })
+                    .join(', ')}`
+               : 'Tools',
+         );
 
    $effect(() => {
       // An image is only sent to the OCR and barcode tools, so drop it when neither is
@@ -176,19 +188,16 @@
    }
 </script>
 
-<Panel
-   title='Generate'
-   api={[ 'llm.generate', 'llm.generateStream' ]}
-   description='Send one prompt. Stream shows tokens as they arrive; Generate waits for the full answer.'
->
-   <TextField label='Prompt' bind:value={prompt} multiline rows={4} disabled={isBusy} />
+<Panel title='Generate' api='llm.generateStream' {unavailable}>
+   <TextField label='Prompt' bind:value={prompt} multiline rows={3} disabled={isBusy || Boolean(unavailable)} />
 
    <div class='llmGenerate-examples' role='group' aria-label='Example prompts'>
       {#each llmExamples as example (example.label)}
          <Button
             size='sm'
+            variant='ghost'
             label={example.label}
-            disabled={isBusy}
+            disabled={isBusy || Boolean(unavailable)}
             onclick={() => {
                applyExample(example);
             }}
@@ -196,44 +205,17 @@
       {/each}
    </div>
 
-   <fieldset class='llmGenerate-tools' disabled={isBusy}>
-      <legend class='llmGenerate-legend'>Tools</legend>
-      <p class='llmGenerate-hint'>
-         The model can call these on-device tools. It cannot see images directly: an attached image is only
-         read through the OCR and Barcode tools.
-      </p>
-      <div class='llmGenerate-toolGrid'>
-         {#each llmTools as tool (tool.type)}
-            <CheckboxField label={tool.label} bind:checked={enabledTools[tool.type]} />
-         {/each}
-      </div>
-
-      {#if needsImage}
-         <div class='llmGenerate-image'>
-            {#if image}
-               <span class='llmGenerate-imageName'>Attached: <code>{image.name}</code></span>
-               <Button
-                  size='sm'
-                  variant='ghost'
-                  icon={X}
-                  label='Remove'
-                  onclick={() => {
-                     image = null;
-                  }}
-               />
-            {:else}
-               <span class='llmGenerate-imageName llmGenerate-imageName--missing'>Attach an image for the OCR or Barcode tool.</span>
-               <FilePicker
-                  label='Attach image'
-                  onSelect={(file) => {
-                     attach(file, file.name);
-                  }}
-               />
-               <Button size='sm' label='Use sample' onclick={attachSample} />
-            {/if}
+   <Disclosure summary={toolSummary}>
+      <fieldset class='llmGenerate-tools' disabled={isBusy}>
+         <legend class='sr-only'>Tools</legend>
+         <p class='llmGenerate-hint'>An attached image reaches the model only through OCR and Barcode.</p>
+         <div class='llmGenerate-toolGrid'>
+            {#each llmTools as tool (tool.type)}
+               <CheckboxField label={tool.label} bind:checked={enabledTools[tool.type]} />
+            {/each}
          </div>
-      {/if}
-   </fieldset>
+      </fieldset>
+   </Disclosure>
 
    <Disclosure summary='Generation options'>
       <TextField
@@ -246,6 +228,32 @@
       <RangeField label='Max tokens' bind:value={maxTokens} min={64} max={4096} step={64} disabled={isBusy} />
       <SelectField label='Use case' bind:value={useCase} options={useCases} disabled={isBusy} />
    </Disclosure>
+
+   {#if needsImage}
+      <div class='llmGenerate-image'>
+         {#if image}
+            <span class='llmGenerate-imageName'>Image <code>{image.name}</code></span>
+            <Button
+               size='sm'
+               variant='ghost'
+               icon={X}
+               label='Remove'
+               onclick={() => {
+                  image = null;
+               }}
+            />
+         {:else}
+            <span class='llmGenerate-imageName llmGenerate-imageName--missing'>OCR and Barcode need an image.</span>
+            <FilePicker
+               label='Attach'
+               onSelect={(file) => {
+                  attach(file, file.name);
+               }}
+            />
+            <Button size='sm' variant='ghost' label='Use sample' onclick={attachSample} />
+         {/if}
+      </div>
+   {/if}
 
    <div class='llmGenerate-actions'>
       <Button
@@ -296,9 +304,9 @@
    {:else if lastMode === 'generate' && generate.error}
       <InlineError error={generate.error} />
    {:else if lastMode === 'generate' && generate.isPending}
-      <EmptyState icon={Sparkles} message='Waiting for llm.generate() to return the full response.' />
-   {:else}
-      <EmptyState icon={Sparkles} message='The response appears here.' />
+      <EmptyState message='llm.generate() returns once the whole answer is ready.' />
+   {:else if !unavailable}
+      <EmptyState message='Stream shows tokens as they arrive; Generate waits for the full answer.' />
    {/if}
 </Panel>
 
@@ -313,26 +321,21 @@
 
       &-examples {
          gap: var(--space-1);
+         margin-top: calc(var(--space-2) * -1);
       }
 
       &-tools {
          display: flex;
          flex-direction: column;
-         gap: var(--space-2);
+         gap: var(--space-3);
          min-width: 0;
          padding: 0;
          margin: 0;
          border: 0;
       }
 
-      &-legend {
-         padding: 0;
-         margin-bottom: var(--space-1);
-         font-weight: var(--font-weight-medium);
-      }
-
       &-hint {
-         color: var(--color-text-muted);
+         color: var(--color-text-faint);
          font-size: var(--font-size-sm);
       }
 
@@ -347,9 +350,6 @@
          flex-wrap: wrap;
          align-items: center;
          gap: var(--space-2);
-         padding: var(--space-2) var(--space-3);
-         border-radius: var(--radius-md);
-         background: var(--color-surface-sunken);
       }
 
       &-imageName {

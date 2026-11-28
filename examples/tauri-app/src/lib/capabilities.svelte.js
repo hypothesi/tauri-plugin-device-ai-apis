@@ -56,3 +56,24 @@ export function countAvailable(keys) {
       total: keys.length,
    };
 }
+
+/**
+ * Why a feature cannot be used here, or an empty string when it can. The browser
+ * preview has no native plugin, so it knows the answer before capabilities load.
+ *
+ * @param {string} key A key of the `Capabilities` object.
+ * @returns {string}
+ */
+export function getUnavailableReason(key) {
+   const status = device.capabilities?.[key];
+
+   if (status?.available) {
+      return "";
+   }
+
+   if (!device.platform.isTauri) {
+      return "Needs the native app";
+   }
+
+   return status ? "Not available on this device" : "";
+}

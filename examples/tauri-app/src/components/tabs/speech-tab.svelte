@@ -1,15 +1,14 @@
 <script>
    import { speech } from '@hypothesi/tauri-plugin-device-ai-apis';
+   import AudioLines from '@lucide/svelte/icons/audio-lines';
    import Mic from '@lucide/svelte/icons/mic';
    import Play from '@lucide/svelte/icons/play';
    import Radio from '@lucide/svelte/icons/radio';
    import Square from '@lucide/svelte/icons/square';
-   import Volume2 from '@lucide/svelte/icons/volume-2';
    import { onDestroy, onMount } from 'svelte';
 
    import Button from '../ui/button.svelte';
    import Disclosure from '../ui/disclosure.svelte';
-   import EmptyState from '../ui/empty-state.svelte';
    import InlineError from '../ui/inline-error.svelte';
    import OperationOutput from '../ui/operation-output.svelte';
    import Page from '../ui/page.svelte';
@@ -17,8 +16,10 @@
    import RangeField from '../ui/range-field.svelte';
    import ResultBlock from '../ui/result-block.svelte';
    import SelectField from '../ui/select-field.svelte';
+   import Signal from '../ui/signal.svelte';
    import TextField from '../ui/text-field.svelte';
    import { log } from '../../lib/activity-log.svelte.js';
+   import { getUnavailableReason } from '../../lib/capabilities.svelte.js';
    import { listFeatureKeys, recognitionLanguages } from '../../lib/demo-config.js';
    import { describeError } from '../../lib/errors.js';
    import { formatDuration, formatPercent } from '../../lib/format.js';
@@ -59,7 +60,9 @@
    /** @type {(() => void) | null} */
    let endListeningTask = null;
 
-   const isSessionActive = $derived(session.phase !== 'idle'),
+   const recognitionUnavailable = $derived(getUnavailableReason('speechRecognition')),
+         synthesisUnavailable = $derived(getUnavailableReason('speechSynthesis')),
+         isSessionActive = $derived(session.phase !== 'idle'),
          lastResult = $derived(lastSource === 'session' ? stopSession : recognizeOnce),
          voiceGroups = $derived(groupVoicesByLanguage(voices.result ?? []));
 
@@ -199,6 +202,10 @@
    }
 
    onMount(() => {
+      if (synthesisUnavailable) {
+         return;
+      }
+
       voices.run(
          () => {
             return speech.getVoices();
@@ -222,15 +229,21 @@
 
 <Page
    title='Speech'
-   description='Speech-to-text from the microphone, as a single utterance or a live session, and text-to-speech with system voices.'
+   description='Microphone speech-to-text and text-to-speech with system voices.'
+   icon={AudioLines}
    featureKeys={listFeatureKeys('speech')}
 >
    <Panel
-      title='Speech recognition'
-      api={[ 'speech.recognize', 'speech.startRecognition', 'speech.stopRecognition' ]}
-      description='Listen once returns when you stop talking. A live session streams partial transcripts until you stop it.'
+      title='Recognition'
+      api={isSessionActive || lastSource === 'session' ? 'speech.startRecognition' : 'speech.recognize'}
+      unavailable={recognitionUnavailable}
    >
-      <SelectField label='Language' bind:value={language} options={recognitionLanguages} disabled={isSessionActive || recognizeOnce.isPending} />
+      <SelectField
+         label='Language'
+         bind:value={language}
+         options={recognitionLanguages}
+         disabled={isSessionActive || recognizeOnce.isPending || Boolean(recognitionUnavailable)}
+      />
 
       <div class='speech-actions'>
          <Button
@@ -239,7 +252,7 @@
             label='Listen once'
             pendingLabel='Listening'
             isPending={recognizeOnce.isPending}
-            disabled={isSessionActive}
+            disabled={isSessionActive || Boolean(recognitionUnavailable)}
             data-action='recognize-once'
             onclick={listenOnce}
          />
@@ -259,7 +272,7 @@
                label='Start live session'
                pendingLabel='Starting'
                isPending={session.phase === 'starting'}
-               disabled={recognizeOnce.isPending}
+               disabled={recognizeOnce.isPending || Boolean(recognitionUnavailable)}
                data-action='start-session'
                onclick={startSession}
             />
@@ -269,31 +282,31 @@
       {#if session.error}
          <InlineError error={session.error} />
       {:else if session.phase === 'starting' || session.phase === 'listening'}
-         <ResultBlock
-            title='Live transcript'
-            meta={[ session.id && `session ${session.id.slice(0, 8)}`, session.isFinal ? 'final' : 'partial' ]}
-            isBusy
-         >
+         <ResultBlock title='Live transcript' meta={[ session.isFinal ? 'final' : 'partial' ]} isBusy>
+            <p class='speech-listening'>
+               <Signal />
+               {session.phase === 'starting' ? 'Opening the microphone' : 'Listening'}
+            </p>
             <p class='speech-transcript' class:speech-transcript--partial={!session.isFinal} aria-live='polite'>
-               {session.transcript || 'Speak now. Partial results appear here as they arrive.'}
+               {session.transcript || 'Speak now.'}
             </p>
          </ResultBlock>
-      {:else}
-         <OperationOutput operation={lastResult} emptyIcon={Mic} emptyMessage='Choose Listen once or start a live session, then speak.'>
+      {:else if !recognitionUnavailable}
+         <OperationOutput operation={lastResult} emptyMessage='Listen once returns when you stop talking; a live session streams partial text.'>
             {#snippet children(/** @type {RecognitionResult} */ result)}
                <ResultBlock
                   title='Transcript'
                   meta={[
-                     typeof result.confidence === 'number' && `confidence ${formatPercent(result.confidence)}`,
+                     typeof result.confidence === 'number' && `${formatPercent(result.confidence)} confidence`,
                      lastResult.durationMs !== null && formatDuration(lastResult.durationMs),
                   ]}
                   copyText={result.text}
                   raw={result}
                   data-testid='speech-result'
                >
-                  <p class='speech-transcript'>{result.text || '(No speech recognized)'}</p>
+                  <p class='speech-transcript'>{result.text || 'No speech recognized.'}</p>
                   {#if result.alternatives.length > 1}
-                     <ol class='speech-alternatives'>
+                     <ol class='speech-alternatives' aria-label='Alternatives'>
                         {#each result.alternatives.slice(1) as alternative, index (index)}
                            <li>
                               <span>{alternative.text}</span>
@@ -310,18 +323,18 @@
       {/if}
    </Panel>
 
-   <Panel title='Speech synthesis' api={[ 'speech.synthesize', 'speech.getVoices' ]} description='Speak text with any installed system voice.'>
-      <TextField label='Text' bind:value={ttsText} multiline rows={3} disabled={synthesize.isPending} />
+   <Panel title='Synthesis' api='speech.synthesize' unavailable={synthesisUnavailable}>
+      <TextField label='Text' bind:value={ttsText} multiline rows={3} disabled={synthesize.isPending || Boolean(synthesisUnavailable)} />
 
       {#if voices.error}
          <InlineError error={voices.error} />
-      {:else}
+      {:else if !synthesisUnavailable}
          <SelectField
             label='Voice'
             bind:value={voiceID}
             options={[ { value: '', label: 'System default' } ]}
             groups={voiceGroups}
-            hint={voices.result ? `${voices.result.length} voices installed` : 'Loading voices'}
+            hint={voices.result ? `${voices.result.length} voices from speech.getVoices()` : ''}
             disabled={synthesize.isPending}
          />
       {/if}
@@ -339,19 +352,16 @@
             label='Speak'
             pendingLabel='Speaking'
             isPending={synthesize.isPending}
-            disabled={!ttsText.trim()}
+            disabled={!ttsText.trim() || Boolean(synthesisUnavailable)}
             onclick={speak}
          />
+         {#if synthesize.durationMs !== null && !synthesize.isPending && !synthesize.error}
+            <span class='speech-spoken'>Spoke {spokenText.length} characters in {formatDuration(synthesize.durationMs)}</span>
+         {/if}
       </div>
 
       {#if synthesize.error}
          <InlineError error={synthesize.error} />
-      {:else if synthesize.durationMs !== null && !synthesize.isPending}
-         <ResultBlock title='Spoken' meta={[ formatDuration(synthesize.durationMs), `${spokenText.length} characters` ]}>
-            <p class='speech-transcript'>{spokenText}</p>
-         </ResultBlock>
-      {:else if !synthesize.isPending}
-         <EmptyState icon={Volume2} message='Speech plays through the default audio output.' />
       {/if}
    </Panel>
 </Page>
@@ -361,11 +371,23 @@
       &-actions {
          display: flex;
          flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-2) var(--space-3);
+      }
+
+      &-listening {
+         display: flex;
+         align-items: center;
          gap: var(--space-2);
+         color: var(--area-strong);
+         font-size: var(--font-size-sm);
+         font-weight: var(--font-weight-medium);
       }
 
       &-transcript {
-         font-size: var(--font-size-lg);
+         font-size: var(--font-size-xl);
+         font-weight: var(--font-weight-medium);
+         letter-spacing: -0.01em;
          line-height: var(--line-height-prose);
 
          &--partial {
@@ -380,17 +402,18 @@
          padding-inline-start: var(--space-5);
          margin: 0;
          color: var(--color-text-muted);
-
-         li::marker {
-            font-size: var(--font-size-sm);
-         }
       }
 
       &-alternativeScore {
          margin-inline-start: var(--space-2);
-         font-variant-numeric: tabular-nums;
+         color: var(--color-text-faint);
          font-size: var(--font-size-sm);
+         font-variant-numeric: tabular-nums;
       }
 
+      &-spoken {
+         color: var(--color-text-faint);
+         font-size: var(--font-size-sm);
+      }
    }
 </style>

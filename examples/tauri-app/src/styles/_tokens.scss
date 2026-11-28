@@ -11,11 +11,17 @@
    --font-size-lg: 0.9375rem;
    --font-size-xl: 1.125rem;
    --font-size-2xl: 1.375rem;
+   --font-size-3xl: 1.75rem;
+   --font-size-result: 1.0625rem;
    --font-size-control: var(--font-size-md);
 
    --font-weight-regular: 400;
    --font-weight-medium: 500;
    --font-weight-semibold: 600;
+   --font-weight-bold: 700;
+
+   --tracking-tight: -0.02em;
+   --tracking-caps: 0.06em;
 
    // Long-form output (transcripts, generated text) needs more leading than UI labels.
    --line-height-prose: 1.5;
@@ -27,6 +33,7 @@
    --space-5: 1.25rem;
    --space-6: 1.75rem;
    --space-7: 2.5rem;
+   --space-8: 3.5rem;
 
    --radius-sm: 0.25rem;
    --radius-md: 0.375rem;
@@ -36,7 +43,9 @@
    --size-control: 1.875rem;
    --size-icon-sm: 0.875rem;
    --size-icon-md: 1rem;
-   --size-sidebar: 13.5rem;
+   --size-mark: 2.25rem;
+   --size-rule-lead: 2.5rem;
+   --size-sidebar: 14.5rem;
    --size-content-max: 72rem;
    --size-column-min: 22rem;
 
@@ -46,6 +55,7 @@
    --duration-fast: 120ms;
    --duration-normal: 200ms;
    --duration-spin: 800ms;
+   --duration-signal: 1.1s;
    --easing-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -66,72 +76,122 @@
 }
 
 // Color roles. Light is the default and explicit opt-in.
+//
+// Surfaces have three levels: the page (canvas), panels (surface) and results inside a
+// panel (inset). Each feature area (speech, vision, text, language model) has its own hue,
+// used for its navigation icon, page mark, primary action and results. "Neutral" covers
+// the overview pages. Semantic colors (success, warning, danger) are separate and never
+// stand in for an area.
 :root,
 .theme--light {
    color-scheme: light;
 
-   --color-canvas: #f5f6f8;
+   --color-canvas: #f1f2f4;
    --color-surface: #ffffff;
-   --color-surface-sunken: #f0f2f5;
-   --color-surface-hover: #eceef2;
-   --color-border: #e1e4e9;
-   --color-border-strong: #c9ced6;
+   --color-inset: #f6f7f9;
+   --color-surface-hover: #eceef1;
+   --color-border: #e2e4e8;
+   --color-border-strong: #c8ccd3;
 
-   --color-text: #16181d;
-   --color-text-muted: #596170;
+   --color-text: #121418;
+   --color-text-muted: #5a6170;
+   --color-text-faint: #6b7280;
    --color-text-inverse: #ffffff;
 
-   --color-accent: #2257d6;
-   --color-accent-hover: #1b47b3;
-   --color-accent-subtle: #e8eefc;
-   --color-accent-text: #1d4dbf;
-
    --color-success: #177a3c;
-   --color-success-subtle: #e5f4ea;
+   --color-success-subtle: #e4f4ea;
    --color-warning: #8f5a00;
    --color-warning-subtle: #fbf0d9;
    --color-danger: #b42318;
-   --color-danger-subtle: #fbe9e7;
-   --color-neutral-subtle: #eceef2;
+   --color-danger-subtle: #fdeceb;
+   --color-neutral-subtle: #eceef1;
 
    --color-focus-ring: #2257d6;
-   --color-overlay-stroke: #ffd400;
+   --color-overlay-stroke: #22e0c4;
+   --color-overlay-halo: rgb(0 0 0 / 55%);
 
-   --shadow-1: 0 1px 2px rgb(16 24 40 / 6%);
+   --neutral-solid: #121418;
+   --neutral-on: #ffffff;
+   --neutral-strong: #121418;
+   --neutral-subtle: #eceef1;
+
+   --speech-solid: #6d28d9;
+   --speech-on: #ffffff;
+   --speech-strong: #6425c9;
+   --speech-subtle: #f1ebfd;
+
+   --vision-solid: #0f766e;
+   --vision-on: #ffffff;
+   --vision-strong: #0e6b64;
+   --vision-subtle: #e2f3f1;
+
+   --text-solid: #1d4ed8;
+   --text-on: #ffffff;
+   --text-strong: #1c48c7;
+   --text-subtle: #e7eefc;
+
+   --llm-solid: #a21caf;
+   --llm-on: #ffffff;
+   --llm-strong: #9a1aa6;
+   --llm-subtle: #f9e9fb;
+
+   --shadow-1: 0 1px 2px rgb(16 24 40 / 5%), 0 0 0 1px rgb(16 24 40 / 2%);
    --shadow-2: 0 4px 16px rgb(16 24 40 / 10%);
 }
 
 @mixin dark-colors {
    color-scheme: dark;
 
-   --color-canvas: #101113;
-   --color-surface: #18191c;
-   --color-surface-sunken: #131417;
-   --color-surface-hover: #222428;
-   --color-border: #2a2c31;
-   --color-border-strong: #3a3d44;
+   --color-canvas: #0b0c0e;
+   --color-surface: #141518;
+   --color-inset: #1b1d21;
+   --color-surface-hover: #22242a;
+   --color-border: #26282d;
+   --color-border-strong: #383b42;
 
-   --color-text: #e7e9ec;
-   --color-text-muted: #9ba1ab;
-   --color-text-inverse: #0d0e10;
-
-   --color-accent: #6b9bff;
-   --color-accent-hover: #8cb1ff;
-   --color-accent-subtle: #1b2640;
-   --color-accent-text: #8cb1ff;
+   --color-text: #eceef1;
+   --color-text-muted: #9ca2ad;
+   --color-text-faint: #8a909b;
+   --color-text-inverse: #0b0c0e;
 
    --color-success: #5cc98a;
-   --color-success-subtle: #15291d;
+   --color-success-subtle: #13281b;
    --color-warning: #e8b04f;
-   --color-warning-subtle: #2e2412;
+   --color-warning-subtle: #2c2311;
    --color-danger: #f2837a;
-   --color-danger-subtle: #361a18;
-   --color-neutral-subtle: #24262b;
+   --color-danger-subtle: #331917;
+   --color-neutral-subtle: #23252a;
 
    --color-focus-ring: #8cb1ff;
-   --color-overlay-stroke: #ffd400;
+   --color-overlay-stroke: #2ee6c9;
+   --color-overlay-halo: rgb(0 0 0 / 60%);
 
-   --shadow-1: 0 1px 2px rgb(0 0 0 / 40%);
+   --neutral-solid: #eceef1;
+   --neutral-on: #0b0c0e;
+   --neutral-strong: #eceef1;
+   --neutral-subtle: #23252a;
+
+   --speech-solid: #a78bfa;
+   --speech-on: #120c22;
+   --speech-strong: #bba6ff;
+   --speech-subtle: #211a35;
+
+   --vision-solid: #2dd4bf;
+   --vision-on: #03201c;
+   --vision-strong: #5eead4;
+   --vision-subtle: #0f2926;
+
+   --text-solid: #6c9dff;
+   --text-on: #08142d;
+   --text-strong: #91b6ff;
+   --text-subtle: #152139;
+
+   --llm-solid: #e879f9;
+   --llm-on: #2a0a2e;
+   --llm-strong: #f0a6f7;
+   --llm-subtle: #2b1530;
+
+   --shadow-1: 0 0 0 1px rgb(255 255 255 / 2%);
    --shadow-2: 0 6px 20px rgb(0 0 0 / 45%);
 }
 
@@ -142,5 +202,24 @@
 @media (prefers-color-scheme: dark) {
    :root:not(.theme--light) {
       @include dark-colors;
+   }
+}
+
+// The active feature area. A tab page or navigation item sets one of these classes and
+// everything inside it reads --area-*. These are fixed per element, not runtime values.
+@mixin area($area) {
+   --area-solid: var(--#{$area}-solid);
+   --area-on: var(--#{$area}-on);
+   --area-strong: var(--#{$area}-strong);
+   --area-subtle: var(--#{$area}-subtle);
+}
+
+:root {
+   @include area(neutral);
+}
+
+@each $area in neutral, speech, vision, text, llm {
+   .area--#{$area} {
+      @include area($area);
    }
 }

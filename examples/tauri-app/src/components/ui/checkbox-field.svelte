@@ -55,8 +55,8 @@
          appearance: none;
 
          &:checked {
-            border-color: var(--color-accent);
-            background: var(--color-accent);
+            border-color: var(--area-solid);
+            background: var(--area-solid);
          }
 
          &:disabled {
@@ -67,7 +67,7 @@
 
       :global(.checkboxField-mark) {
          grid-area: 1 / 1;
-         color: var(--color-text-inverse);
+         color: var(--area-on);
          visibility: hidden;
          pointer-events: none;
       }

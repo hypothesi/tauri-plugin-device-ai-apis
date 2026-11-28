@@ -2,6 +2,8 @@
    import { setLucideProps } from '@lucide/svelte/context';
    import { onMount, tick } from 'svelte';
 
+   import Info from '@lucide/svelte/icons/info';
+
    import SidebarNav from './components/sidebar-nav.svelte';
    import ActivityTab from './components/tabs/activity-tab.svelte';
    import CapabilitiesTab from './components/tabs/capabilities-tab.svelte';
@@ -10,7 +12,7 @@
    import TestsTab from './components/tabs/tests-tab.svelte';
    import TextTab from './components/tabs/text-tab.svelte';
    import VisionTab from './components/tabs/vision-tab.svelte';
-   import { loadCapabilities } from './lib/capabilities.svelte.js';
+   import { device, loadCapabilities } from './lib/capabilities.svelte.js';
    import { navItems } from './lib/demo-config.js';
 
    const ICON_SIZE = 16,
@@ -47,10 +49,16 @@
    <SidebarNav {activeTab} onNavigate={navigate} />
 
    <main class='app-main'>
+      {#if !device.platform.isTauri}
+         <p class='app-preview' data-testid='preview-banner'>
+            <Info size={14} aria-hidden='true' />
+            Browser preview. Native features need the app.
+         </p>
+      {/if}
       <!-- Every tab stays mounted so its inputs, results and open sessions survive navigation. -->
       {#each navItems as item (item.id)}
          {@const Tab = tabs[item.id]}
-         <div class='app-tab' data-tab={item.id} hidden={activeTab !== item.id}>
+         <div class={['app-tab', `area--${item.area}`]} data-tab={item.id} hidden={activeTab !== item.id}>
             <Tab onNavigate={navigate} />
          </div>
       {/each}
@@ -70,7 +78,21 @@
          flex: 999 1 30rem;
          min-width: 0;
          min-height: 100dvh;
-         padding: var(--space-6) var(--space-5);
+         padding: var(--space-6) var(--space-5) var(--space-8);
+      }
+
+      &-preview {
+         display: flex;
+         align-items: center;
+         gap: var(--space-2);
+         max-width: var(--size-content-max);
+         padding: var(--space-2) var(--space-3);
+         margin: calc(var(--space-2) * -1) auto var(--space-5);
+         border: 1px solid var(--color-border);
+         border-radius: var(--radius-md);
+         background: var(--color-surface);
+         color: var(--color-text-muted);
+         font-size: var(--font-size-sm);
       }
    }
 </style>

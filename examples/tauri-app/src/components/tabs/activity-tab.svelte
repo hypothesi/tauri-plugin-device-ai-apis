@@ -5,11 +5,8 @@
    import Button from '../ui/button.svelte';
    import EmptyState from '../ui/empty-state.svelte';
    import Page from '../ui/page.svelte';
-   import Panel from '../ui/panel.svelte';
-   import StatusBadge from '../ui/status-badge.svelte';
    import { activityLog, clearLog } from '../../lib/activity-log.svelte.js';
 
-   const LEVEL_TONES = Object.freeze({ info: 'neutral', success: 'success', warning: 'warning', error: 'danger' });
 
    const API_PREFIX = /^([\w.]+\(\)): (.*)$/s;
 
@@ -21,34 +18,44 @@
    }
 
    const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+   const AREA_PREFIXES = Object.freeze([ 'speech', 'vision', 'text', 'llm' ]);
+
+   /**
+    * Color a call by the feature area it belongs to, so the log reads at a glance.
+    *
+    * @param {string} api
+    */
+   function getArea(api) {
+      return AREA_PREFIXES.find((prefix) => {
+         return api.startsWith(`${prefix}.`);
+      }) ?? 'neutral';
+   }
 </script>
 
-<Page title='Activity' description='Every plugin call the demo makes, newest first, with its outcome.' layout='stack'>
-   <Panel title='Log' description={`${activityLog.entries.length} entries, kept in memory for this session.`}>
-      {#snippet actions()}
-         <Button size='sm' icon={Trash2} label='Clear' disabled={activityLog.entries.length === 0} onclick={clearLog} />
-      {/snippet}
+<Page title='Activity' description='Every plugin call, newest first.' icon={ScrollText} layout='stack'>
+   {#snippet actions()}
+      <Button variant='ghost' icon={Trash2} label='Clear' disabled={activityLog.entries.length === 0} onclick={clearLog} />
+   {/snippet}
 
-      {#if activityLog.entries.length}
-         <ol class='activity-list'>
-            {#each activityLog.entries as entry (entry.id)}
-               {@const parts = splitMessage(entry.message)}
-               <li class='activity-item'>
-                  <time class='activity-time' datetime={entry.time.toISOString()}>{timeFormat.format(entry.time)}</time>
-                  <span class='activity-level'>
-                     <StatusBadge tone={LEVEL_TONES[entry.level]} label={entry.level} />
-                  </span>
-                  <p class='activity-message'>
-                     {#if parts.api}<code class='activity-api'>{parts.api}</code>{/if}
-                     {parts.text}
-                  </p>
-               </li>
-            {/each}
-         </ol>
-      {:else}
-         <EmptyState icon={ScrollText} message='No activity yet. Calls from the other tabs appear here.' />
-      {/if}
-   </Panel>
+   {#if activityLog.entries.length}
+      <ol class='activity-list'>
+         {#each activityLog.entries as entry (entry.id)}
+            {@const parts = splitMessage(entry.message)}
+            <li class='activity-item' data-level={entry.level}>
+               <time class='activity-time' datetime={entry.time.toISOString()}>{timeFormat.format(entry.time)}</time>
+               <span class='activity-dot' aria-hidden='true'></span>
+               <span class='sr-only'>{entry.level}:</span>
+               <p class='activity-message'>
+                  {#if parts.api}<code class={['activity-api', `area--${getArea(parts.api)}`]}>{parts.api}</code>{/if}
+                  {parts.text}
+               </p>
+            </li>
+         {/each}
+      </ol>
+   {:else}
+      <EmptyState message='Calls from the other tabs are logged here.' />
+   {/if}
 </Page>
 
 <style lang='scss'>
@@ -56,19 +63,21 @@
       &-list {
          display: flex;
          flex-direction: column;
-         padding: 0;
+         padding: var(--space-1) var(--space-4);
          margin: 0;
+         border: 1px solid var(--color-border);
+         border-radius: var(--radius-lg);
+         background: var(--color-surface);
+         box-shadow: var(--shadow-1);
          list-style: none;
       }
 
-      // The message takes the rest of the line, and moves under the time and level when
-      // that would leave it narrower than a readable column.
       &-item {
-         display: flex;
-         flex-wrap: wrap;
+         display: grid;
+         grid-template-columns: auto auto minmax(0, 1fr);
          align-items: baseline;
-         gap: var(--space-1) var(--space-3);
-         padding: var(--space-2) 0;
+         gap: var(--space-3);
+         padding: var(--space-3) 0;
 
          & + & {
             border-top: 1px solid var(--color-border);
@@ -76,24 +85,42 @@
       }
 
       &-time {
-         color: var(--color-text-muted);
-         font-variant-numeric: tabular-nums;
+         color: var(--color-text-faint);
          font-size: var(--font-size-sm);
+         font-variant-numeric: tabular-nums;
       }
 
-      &-level {
-         flex: 0 0 5.5rem;
+      &-dot {
+         width: 0.4375rem;
+         height: 0.4375rem;
+         border-radius: var(--radius-pill);
+         background: var(--color-border-strong);
+         transform: translateY(-0.0625rem);
+
+         [data-level='success'] > & {
+            background: var(--color-success);
+         }
+
+         [data-level='warning'] > & {
+            background: var(--color-warning);
+         }
+
+         [data-level='error'] > & {
+            background: var(--color-danger);
+         }
       }
 
       &-message {
-         flex: 1 1 16rem;
-         min-width: 0;
          overflow-wrap: anywhere;
+
+         [data-level='error'] > & {
+            color: var(--color-danger);
+         }
       }
 
       &-api {
-         margin-inline-end: var(--space-1);
-         color: var(--color-accent-text);
+         margin-inline-end: var(--space-2);
+         color: var(--area-strong);
          font-size: var(--font-size-sm);
       }
    }

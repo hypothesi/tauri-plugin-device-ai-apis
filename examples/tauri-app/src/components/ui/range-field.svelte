@@ -46,6 +46,6 @@
    .rangeField {
       width: 100%;
       margin: 0;
-      accent-color: var(--color-accent);
+      accent-color: var(--area-solid);
    }
 </style>

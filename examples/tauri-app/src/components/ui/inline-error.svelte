@@ -6,60 +6,53 @@
 </script>
 
 <div class='inlineError' role='alert'>
-   <CircleAlert class='icon inlineError-icon' aria-hidden='true' />
-   <div class='inlineError-body'>
-      <p class='inlineError-title'>
-         {error.title}
-         <code class='inlineError-code'>{error.code}</code>
-      </p>
-      <p class='inlineError-message'>{error.message}</p>
-      {#if error.hint}
-         <p class='inlineError-hint'>{error.hint}</p>
-      {/if}
-   </div>
+   <p class='inlineError-title'>
+      <CircleAlert class='icon inlineError-icon' aria-hidden='true' />
+      <span>{error.title}</span>
+      <code class='inlineError-code'>{error.code}</code>
+   </p>
+   {#if error.detail}
+      <p class='inlineError-detail'>{error.detail}</p>
+   {/if}
+   {#if error.action}
+      <p class='inlineError-action'>{error.action}</p>
+   {/if}
 </div>
 
 <style lang='scss'>
    .inlineError {
       display: flex;
-      gap: var(--space-2);
-      padding: var(--space-3);
-      border: 1px solid var(--color-danger);
-      border-radius: var(--radius-md);
+      flex-direction: column;
+      gap: var(--space-1);
+      padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+      border-inline-start: 2px solid var(--color-danger);
+      border-start-end-radius: var(--radius-md);
+      border-end-end-radius: var(--radius-md);
       background: var(--color-danger-subtle);
-
-      :global(.inlineError-icon) {
-         margin-top: 0.0625rem;
-         color: var(--color-danger);
-      }
-
-      &-body {
-         display: flex;
-         flex-direction: column;
-         gap: var(--space-1);
-         min-width: 0;
-      }
 
       &-title {
          display: flex;
-         flex-wrap: wrap;
-         align-items: baseline;
+         align-items: center;
          gap: var(--space-2);
          color: var(--color-danger);
          font-weight: var(--font-weight-semibold);
+
+         :global(.inlineError-icon) {
+            margin-inline-start: calc(var(--space-1) * -1);
+         }
       }
 
       &-code {
+         margin-inline-start: auto;
+         color: var(--color-text-muted);
          font-size: var(--font-size-xs);
          font-weight: var(--font-weight-regular);
-      }
-
-      &-message {
          overflow-wrap: anywhere;
       }
 
-      &-hint {
+      &-detail {
          color: var(--color-text-muted);
+         overflow-wrap: anywhere;
       }
    }
 </style>

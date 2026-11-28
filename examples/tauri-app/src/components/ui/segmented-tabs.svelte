@@ -75,12 +75,14 @@
       display: inline-flex;
       align-self: flex-start;
       justify-self: start;
-      flex-wrap: wrap;
+      overflow-x: auto;
+      max-width: 100%;
+      scrollbar-width: none;
       gap: var(--space-1);
       padding: var(--space-1);
       border: 1px solid var(--color-border);
       border-radius: var(--radius-md);
-      background: var(--color-surface-sunken);
+      background: var(--color-inset);
 
       &-tab {
          min-height: calc(var(--size-control) - var(--space-1));
@@ -97,10 +99,13 @@
             color: var(--color-text);
          }
 
+         flex: none;
+         white-space: nowrap;
+
          &[aria-selected='true'] {
             border-color: var(--color-border);
             background: var(--color-surface);
-            color: var(--color-text);
+            color: var(--area-strong);
             box-shadow: var(--shadow-1);
          }
       }

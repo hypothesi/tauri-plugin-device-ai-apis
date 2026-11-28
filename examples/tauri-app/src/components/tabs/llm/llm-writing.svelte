@@ -14,6 +14,9 @@
    import { formatDuration } from '../../../lib/format.js';
    import { Operation } from '../../../lib/Operation.svelte.js';
 
+   /** @type {{ unavailable?: string }} */
+   let { unavailable = '' } = $props();
+
    const summarize = new Operation('llm.summarize'),
          rewrite = new Operation('llm.rewrite');
 
@@ -54,7 +57,7 @@
 </script>
 
 <div class='llmWriting'>
-   <Panel title='Summarize' api='llm.summarize'>
+   <Panel title='Summarize' api='llm.summarize' {unavailable}>
       <TextField label='Text' bind:value={summarizeInput} multiline rows={6} disabled={summarize.isPending} />
       <div>
          <Button
@@ -63,11 +66,11 @@
             label='Summarize'
             pendingLabel='Summarizing'
             isPending={summarize.isPending}
-            disabled={!summarizeInput.trim()}
+            disabled={!summarizeInput.trim() || Boolean(unavailable)}
             onclick={runSummarize}
          />
       </div>
-      <OperationOutput operation={summarize} emptyIcon={ScrollText} emptyMessage='The summary appears here.'>
+      <OperationOutput operation={summarize} emptyMessage=''>
          {#snippet children(result)}
             <ResultBlock
                title='Summary'
@@ -81,7 +84,7 @@
       </OperationOutput>
    </Panel>
 
-   <Panel title='Rewrite' api='llm.rewrite'>
+   <Panel title='Rewrite' api='llm.rewrite' {unavailable}>
       <TextField label='Text' bind:value={rewriteInput} multiline rows={3} disabled={rewrite.isPending} />
       <SelectField label='Tone' bind:value={tone} options={rewriteTones} disabled={rewrite.isPending} />
       <div>
@@ -91,11 +94,11 @@
             label='Rewrite'
             pendingLabel='Rewriting'
             isPending={rewrite.isPending}
-            disabled={!rewriteInput.trim()}
+            disabled={!rewriteInput.trim() || Boolean(unavailable)}
             onclick={runRewrite}
          />
       </div>
-      <OperationOutput operation={rewrite} emptyIcon={PencilLine} emptyMessage='The rewritten text appears here.'>
+      <OperationOutput operation={rewrite} emptyMessage=''>
          {#snippet children(result)}
             <ResultBlock
                title='Rewritten'

@@ -86,8 +86,8 @@
          max-width: 100%;
          padding: 0.125rem var(--space-2);
          border-radius: var(--radius-sm);
-         background: var(--color-accent-subtle);
-         color: var(--color-accent-text);
+         background: var(--area-subtle);
+         color: var(--area-strong);
          font-size: var(--font-size-xs);
 
          code {
@@ -102,7 +102,7 @@
          width: 0.5em;
          height: 1em;
          margin-inline-start: 0.125em;
-         background: var(--color-accent);
+         background: var(--area-solid);
          vertical-align: text-bottom;
          animation: blink 1s steps(2, start) infinite;
       }

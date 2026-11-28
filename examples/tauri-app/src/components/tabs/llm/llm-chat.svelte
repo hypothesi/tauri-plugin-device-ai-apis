@@ -14,6 +14,9 @@
    import { log } from '../../../lib/activity-log.svelte.js';
    import { Operation } from '../../../lib/Operation.svelte.js';
 
+   /** @type {{ unavailable?: string }} */
+   let { unavailable = '' } = $props();
+
    let nextMessageID = 0;
 
    const createSession = new Operation('llm.createSession'),
@@ -106,11 +109,7 @@
    });
 </script>
 
-<Panel
-   title='Chat session'
-   api={[ 'llm.createSession', 'llm.sessionSend', 'llm.destroySession' ]}
-   description='A session keeps the conversation history on the device between messages.'
->
+<Panel title='Chat session' api={sessionID ? 'llm.sessionSend' : 'llm.createSession'} {unavailable}>
    {#snippet actions()}
       {#if sessionID}
          <Button size='sm' variant='danger' icon={X} label='End session' onclick={end} />
@@ -129,7 +128,7 @@
                {/if}
             </li>
          {:else}
-            <li class='llmChat-placeholder'>Session <code>{sessionID.slice(0, 8)}</code> is open. Send the first message.</li>
+            <li class='llmChat-placeholder'>Session <code>{sessionID.slice(0, 8)}</code> is open.</li>
          {/each}
          {#if send.isPending}
             <li class='llmChat-message llmChat-message--assistant llmChat-message--pending'>
@@ -158,7 +157,7 @@
          />
       </div>
    {:else}
-      <TextField label='System prompt' bind:value={systemPrompt} multiline rows={2} disabled={createSession.isPending} />
+      <TextField label='System prompt' bind:value={systemPrompt} multiline rows={2} disabled={createSession.isPending || Boolean(unavailable)} />
       <div>
          <Button
             variant='primary'
@@ -166,13 +165,14 @@
             label='Start session'
             pendingLabel='Starting'
             isPending={createSession.isPending}
+            disabled={Boolean(unavailable)}
             onclick={start}
          />
       </div>
       {#if createSession.error}
          <InlineError error={createSession.error} />
-      {:else}
-         <EmptyState icon={MessageSquare} message='Start a session to chat with the model over several turns.' />
+      {:else if !unavailable}
+         <EmptyState message='The session keeps the conversation on the device between messages.' />
       {/if}
    {/if}
 </Panel>
@@ -189,7 +189,7 @@
          margin: 0;
          border: 1px solid var(--color-border);
          border-radius: var(--radius-md);
-         background: var(--color-surface-sunken);
+         background: var(--color-inset);
          list-style: none;
       }
 
@@ -207,8 +207,8 @@
 
          &--user {
             align-self: flex-end;
-            background: var(--color-accent);
-            color: var(--color-text-inverse);
+            background: var(--area-solid);
+            color: var(--area-on);
          }
 
          &--assistant {

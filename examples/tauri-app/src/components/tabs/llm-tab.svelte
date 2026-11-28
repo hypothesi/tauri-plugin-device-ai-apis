@@ -1,5 +1,6 @@
 <script>
    import { llm } from '@hypothesi/tauri-plugin-device-ai-apis';
+   import Cpu from '@lucide/svelte/icons/cpu';
    import RefreshCw from '@lucide/svelte/icons/refresh-cw';
    import { onMount } from 'svelte';
 
@@ -10,17 +11,17 @@
    import Button from '../ui/button.svelte';
    import InlineError from '../ui/inline-error.svelte';
    import Page from '../ui/page.svelte';
-   import Panel from '../ui/panel.svelte';
+   import Disclosure from '../ui/disclosure.svelte';
    import SegmentedTabs from '../ui/segmented-tabs.svelte';
-   import StatusBadge from '../ui/status-badge.svelte';
-   import { listFeatureKeys, llmCapabilityLabels } from '../../lib/demo-config.js';
+   import { device, getUnavailableReason } from '../../lib/capabilities.svelte.js';
+   import { llmCapabilityLabels } from '../../lib/demo-config.js';
    import { Operation } from '../../lib/Operation.svelte.js';
 
    const sections = Object.freeze([
       { id: 'generate', label: 'Generate', component: LlmGenerate },
-      { id: 'structured', label: 'Structured output', component: LlmStructured },
-      { id: 'chat', label: 'Chat session', component: LlmChat },
-      { id: 'writing', label: 'Summarize and rewrite', component: LlmWriting },
+      { id: 'structured', label: 'Structured', component: LlmStructured },
+      { id: 'chat', label: 'Chat', component: LlmChat },
+      { id: 'writing', label: 'Writing', component: LlmWriting },
    ]);
 
    const availability = new Operation('llm.checkAvailability'),
@@ -29,6 +30,20 @@
    let section = $state('generate');
 
    const model = $derived(modelInfo.result),
+         unavailable = $derived.by(() => {
+            if (availability.result && !availability.result.available) {
+               return availability.result.reason ? `Model unavailable: ${availability.result.reason}` : 'Model unavailable';
+            }
+
+            return getUnavailableReason('languageModel');
+         }),
+         statusLabel = $derived.by(() => {
+            if (unavailable) {
+               return unavailable;
+            }
+
+            return availability.result ? 'Ready' : 'Checking';
+         }),
          isChecking = $derived(availability.isPending || modelInfo.isPending),
          supportedCapabilities = $derived(
             llmCapabilityLabels.filter((capability) => {
@@ -47,6 +62,10 @@
    }
 
    async function check() {
+      if (!device.platform.isTauri) {
+         return;
+      }
+
       modelInfo.reset();
 
       const result = await availability.run(
@@ -81,125 +100,120 @@
 
 <Page
    title='Language model'
-   description='Prompt Apple Foundation Models, the on-device model of macOS 26 and iOS 26 with Apple Intelligence. Other platforms report it as unavailable.'
-   featureKeys={listFeatureKeys('llm')}
+   description='Apple Foundation Models on macOS 26 and iOS 26.'
+   icon={Cpu}
    layout='stack'
 >
-   <Panel title='Model' api={[ 'llm.checkAvailability', 'llm.getModelInfo' ]}>
-      {#snippet actions()}
-         <Button size='sm' variant='ghost' icon={RefreshCw} label='Check again' isPending={isChecking} onclick={check} />
-      {/snippet}
+   <div class='llm-model' aria-busy={isChecking || undefined}>
+      <p class='llm-summary'>
+         <span class={['llm-light', { 'llm-light--ready': availability.result?.available && !unavailable }]} aria-hidden='true'></span>
+         <span class='llm-status' data-testid='llm-status'>{statusLabel}</span>
+         {#if model}
+            <span class='llm-modelName'>{model.name}</span>
+            <span class='llm-facts'>
+               {model.onDevice ? 'on device' : 'hosted'} · {model.contextWindow.toLocaleString()}-token context
+            </span>
+         {/if}
+         <code class='llm-api'>llm.getModelInfo()</code>
+         {#if device.platform.isTauri}
+            <Button size='sm' variant='ghost' icon={RefreshCw} ariaLabel='Check availability again' title='Check again' isPending={isChecking} onclick={check} />
+         {/if}
+      </p>
 
       {#if availability.error}
          <InlineError error={availability.error} />
       {:else if modelInfo.error}
          <InlineError error={modelInfo.error} />
-      {:else}
-         <dl class='llm-facts' aria-busy={isChecking || undefined}>
-            <div class='llm-fact'>
-               <dt>Status</dt>
-               <dd data-testid='llm-status'>
-                  {#if availability.result}
-                     <StatusBadge
-                        tone={availability.result.available ? 'success' : 'danger'}
-                        label={availability.result.available ? 'Ready' : 'Unavailable'}
-                     />
-                  {:else}
-                     <StatusBadge label='Checking' />
-                  {/if}
-               </dd>
-            </div>
-            {#if availability.result && !availability.result.available && availability.result.reason}
-               <div class='llm-fact'>
-                  <dt>Reason</dt>
-                  <dd>{availability.result.reason}</dd>
-               </div>
-            {/if}
-            {#if model}
-               <div class='llm-fact'>
-                  <dt>Model</dt>
-                  <dd>{model.name}</dd>
-               </div>
-               <div class='llm-fact'>
-                  <dt>Provider</dt>
-                  <dd><code class='llm-identifier'>{model.provider}</code></dd>
-               </div>
-               <div class='llm-fact'>
-                  <dt>Context window</dt>
-                  <dd>{model.contextWindow.toLocaleString()} tokens</dd>
-               </div>
-               <div class='llm-fact'>
-                  <dt>Runs</dt>
-                  <dd>{model.onDevice ? 'On device' : 'Hosted'}</dd>
-               </div>
-            {/if}
-         </dl>
-         {#if model}
-            <ul class='llm-capabilities' aria-label='Supported capabilities'>
-               {#each supportedCapabilities as capability (capability.key)}
-                  <li><StatusBadge tone='success' label={capability.label} /></li>
-               {/each}
-            </ul>
-            {#if unsupportedCapabilities.length}
-               <p class='llm-unsupported'>
-                  Not supported: {unsupportedCapabilities.map(getLabel).join(', ')}
-               </p>
-            {/if}
-         {/if}
       {/if}
-   </Panel>
+
+      {#if model}
+         <Disclosure summary='Model details'>
+            <dl class='llm-details'>
+               <dt>Provider</dt>
+               <dd><code>{model.provider}</code></dd>
+               <dt>Supports</dt>
+               <dd>{supportedCapabilities.map(getLabel).join(', ')}</dd>
+               {#if unsupportedCapabilities.length}
+                  <dt>Does not support</dt>
+                  <dd>{unsupportedCapabilities.map(getLabel).join(', ')}</dd>
+               {/if}
+            </dl>
+         </Disclosure>
+      {/if}
+   </div>
 
    <SegmentedTabs items={sections} bind:value={section} idPrefix='llm' label='Language model API' />
 
    {#each sections as item (item.id)}
       <div id={`llm-panel-${item.id}`} role='tabpanel' aria-labelledby={`llm-tab-${item.id}`} hidden={section !== item.id}>
-         <item.component />
+         <item.component {unavailable} />
       </div>
    {/each}
 </Page>
 
 <style lang='scss'>
    .llm {
-      &-facts {
-         display: flex;
-         flex-wrap: wrap;
-         gap: var(--space-3) var(--space-6);
-         margin: 0;
-      }
-
-      &-fact {
+      &-model {
          display: flex;
          flex-direction: column;
-         gap: var(--space-1);
+         gap: var(--space-2);
+         padding: var(--space-3) var(--space-4);
+         border: 1px solid var(--color-border);
+         border-radius: var(--radius-lg);
+         background: var(--color-surface);
+      }
+
+      &-summary {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-1) var(--space-3);
+      }
+
+      &-light {
+         width: 0.5rem;
+         height: 0.5rem;
+         border-radius: var(--radius-pill);
+         background: var(--color-border-strong);
+
+         &--ready {
+            background: var(--color-success);
+            box-shadow: 0 0 0 3px var(--color-success-subtle);
+         }
+      }
+
+      &-status {
+         font-weight: var(--font-weight-semibold);
+      }
+
+      &-modelName {
+         font-weight: var(--font-weight-medium);
+      }
+
+      &-facts {
+         color: var(--color-text-muted);
+      }
+
+      &-api {
+         margin-inline-start: auto;
+         color: var(--color-text-faint);
+         font-size: var(--font-size-xs);
+      }
+
+      &-details {
+         display: grid;
+         grid-template-columns: max-content 1fr;
+         gap: var(--space-1) var(--space-4);
+         margin: 0;
+         font-size: var(--font-size-sm);
 
          dt {
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
+            color: var(--color-text-faint);
          }
 
          dd {
             margin: 0;
-            font-weight: var(--font-weight-medium);
          }
-      }
-
-      &-identifier {
-         font-size: var(--font-size-sm);
-         font-weight: var(--font-weight-regular);
-      }
-
-      &-unsupported {
-         color: var(--color-text-muted);
-         font-size: var(--font-size-sm);
-      }
-
-      &-capabilities {
-         display: flex;
-         flex-wrap: wrap;
-         gap: var(--space-1);
-         padding: 0;
-         margin: 0;
-         list-style: none;
       }
    }
 </style>

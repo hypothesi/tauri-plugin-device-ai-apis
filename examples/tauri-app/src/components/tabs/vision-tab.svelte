@@ -1,6 +1,5 @@
 <script>
    import { vision } from '@hypothesi/tauri-plugin-device-ai-apis';
-   import ImageIcon from '@lucide/svelte/icons/image';
    import Play from '@lucide/svelte/icons/play';
    import ScanEye from '@lucide/svelte/icons/scan-eye';
 
@@ -17,7 +16,7 @@
    import ResultBlock from '../ui/result-block.svelte';
    import SegmentedTabs from '../ui/segmented-tabs.svelte';
    import SelectField from '../ui/select-field.svelte';
-   import StatusBadge from '../ui/status-badge.svelte';
+   import { getUnavailableReason } from '../../lib/capabilities.svelte.js';
    import { listFeatureKeys, sampleImages } from '../../lib/demo-config.js';
    import { describeError } from '../../lib/errors.js';
    import { blobToDataURL, dataURLToBase64, fetchSample } from '../../lib/files.js';
@@ -25,10 +24,10 @@
    import { Operation } from '../../lib/Operation.svelte.js';
 
    const tools = Object.freeze([
-      { id: 'text', label: 'Text' },
-      { id: 'barcodes', label: 'Barcodes' },
-      { id: 'faces', label: 'Faces' },
-      { id: 'classify', label: 'Classify' },
+      { id: 'text', label: 'Text', feature: 'textRecognition' },
+      { id: 'barcodes', label: 'Barcodes', feature: 'barcodeDetection' },
+      { id: 'faces', label: 'Faces', feature: 'faceDetection' },
+      { id: 'classify', label: 'Classify', feature: 'imageClassification' },
    ]);
 
    const recognitionLevels = Object.freeze([
@@ -57,6 +56,13 @@
        minConfidence = $state(0.1);
 
    const operation = $derived(operations[tool]),
+         toolUnavailable = $derived(
+            getUnavailableReason(
+               tools.find((item) => {
+                  return item.id === tool;
+               })?.feature ?? '',
+            ),
+         ),
          isBusy = $derived(isLoadingImage || Object.values(operations).some((op) => {
             return op.isPending;
          })),
@@ -200,17 +206,18 @@
 
 <Page
    title='Vision'
-   description='Run text recognition, barcode decoding, face detection and image classification on a still image.'
+   description='Text, barcodes, faces and labels from a still image.'
+   icon={ScanEye}
    featureKeys={listFeatureKeys('vision')}
 >
-   <Panel title='Image' description='Use a bundled sample or choose your own file. The image never leaves the device.'>
+   <Panel title='Image'>
       <div class='vision-sources'>
          <FilePicker label='Choose image' disabled={isBusy} data-action='choose-image' onSelect={useFile} />
-         <span class='vision-sourcesLabel' id='vision-samples-label'>or a sample:</span>
-         <div class='vision-samples' role='group' aria-labelledby='vision-samples-label'>
+         <div class='vision-samples' role='group' aria-label='Sample images'>
             {#each sampleImages as sample (sample.file)}
                <Button
                   size='sm'
+                  variant='ghost'
                   label={sample.label}
                   disabled={isBusy}
                   aria-pressed={image?.name === sample.file}
@@ -247,20 +254,16 @@
             <figcaption class='vision-caption'>
                <code>{image.name}</code>
                {#if overlayBoxes.length}
-                  <span>{overlayBoxes.length} region(s) outlined</span>
+                  <span>{overlayBoxes.length} {overlayBoxes.length === 1 ? 'region' : 'regions'}</span>
                {/if}
             </figcaption>
          </figure>
       {:else}
-         <EmptyState icon={ImageIcon} message='No image selected yet.' />
+         <EmptyState message='Choose an image or one of the samples.' />
       {/if}
    </Panel>
 
-   <Panel
-      title='Analysis'
-      api={operation.api}
-      description='Pick what to look for, adjust its options, then run it on the image.'
-   >
+   <Panel title='Analysis' api={operation.api} unavailable={toolUnavailable}>
       <SegmentedTabs items={tools} bind:value={tool} idPrefix='vision' label='Vision API' />
 
       <div
@@ -270,16 +273,12 @@
          aria-labelledby={`vision-tab-${tool}`}
       >
          {#if tool === 'text'}
-            <SelectField
-               label='Recognition level'
-               bind:value={recognitionLevel}
-               options={recognitionLevels}
-               hint='Fast trades accuracy for speed (OcrOptions.recognitionLevel).'
-               disabled={isBusy}
-            />
+            <SelectField label='Recognition level' bind:value={recognitionLevel} options={recognitionLevels} disabled={isBusy} />
          {:else if tool === 'faces'}
-            <CheckboxField label='Detect landmarks' bind:checked={detectLandmarks} disabled={isBusy} />
-            <CheckboxField label='Classify attributes' hint='Smiling and eyes-open probabilities.' bind:checked={classifyAttributes} disabled={isBusy} />
+            <div class='vision-checks'>
+               <CheckboxField label='Landmarks' bind:checked={detectLandmarks} disabled={isBusy} />
+               <CheckboxField label='Smile and eyes' bind:checked={classifyAttributes} disabled={isBusy} />
+            </div>
          {:else if tool === 'classify'}
             <RangeField label='Maximum labels' bind:value={maxResults} min={1} max={20} disabled={isBusy} />
             <RangeField
@@ -291,94 +290,96 @@
                format={formatPercent}
                disabled={isBusy}
             />
-         {:else}
-            <p class='vision-note'>Detects every supported 1D and 2D format.</p>
          {/if}
 
          <div>
             <Button
                variant='primary'
                icon={Play}
-               label={`Run ${operation.api}()`}
-               pendingLabel='Running'
+               label='Analyze'
+               pendingLabel='Analyzing'
                isPending={operation.isPending}
-               disabled={!image || (isBusy && !operation.isPending)}
+               disabled={!image || Boolean(toolUnavailable) || (isBusy && !operation.isPending)}
                data-action='analyze'
                onclick={analyze}
             />
          </div>
 
-         <OperationOutput {operation} emptyIcon={ScanEye} emptyMessage={image ? 'Run the analysis to see results.' : 'Choose an image first.'}>
-            {#snippet children(result)}
-               {@const meta = operation.durationMs === null ? [] : [ formatDuration(operation.durationMs) ]}
-               {#if tool === 'text'}
-                  <ResultBlock
-                     title='Recognized text'
-                     meta={[ `${result.blocks.length} block(s)`, ...meta ]}
-                     copyText={result.text}
-                     raw={result}
-                     data-testid='vision-result'
-                  >
-                     <pre class='vision-text'>{result.text || '(No text found)'}</pre>
-                  </ResultBlock>
-               {:else if tool === 'barcodes'}
-                  <ResultBlock title='Barcodes' meta={[ `${result.length} found`, ...meta ]} raw={result} data-testid='vision-result'>
-                     {#each result as barcode, index (index)}
-                        <div class='vision-item'>
-                           <div class='vision-itemHeader'>
-                              <StatusBadge tone='info' label={barcode.format} />
+         {#if !toolUnavailable}
+            <OperationOutput {operation} emptyMessage={image ? 'Results appear here and on the image.' : 'Choose an image first.'}>
+               {#snippet children(result)}
+                  {@const meta = operation.durationMs === null ? [] : [ formatDuration(operation.durationMs) ]}
+                  {#if tool === 'text'}
+                     <ResultBlock
+                        title='Recognized text'
+                        meta={[ `${result.blocks.length} ${result.blocks.length === 1 ? 'block' : 'blocks'}`, ...meta ]}
+                        copyText={result.text}
+                        raw={result}
+                        data-testid='vision-result'
+                     >
+                        <p class='vision-text'>{result.text || 'No text found.'}</p>
+                     </ResultBlock>
+                  {:else if tool === 'barcodes'}
+                     <ResultBlock title='Barcodes' meta={[ `${result.length} found`, ...meta ]} raw={result} data-testid='vision-result'>
+                        {#each result as barcode, index (index)}
+                           <div class='vision-item'>
+                              <span class='vision-kicker'>{barcode.format}</span>
                               <code class='vision-value'>{barcode.rawValue}</code>
                            </div>
-                        </div>
-                     {:else}
-                        <p class='vision-note'>No barcodes found in this image.</p>
-                     {/each}
-                  </ResultBlock>
-               {:else if tool === 'faces'}
-                  <ResultBlock title='Faces' meta={[ `${result.length} found`, ...meta ]} raw={result} data-testid='vision-result'>
-                     {#each result as face, index (index)}
-                        <div class='vision-item'>
-                           <div class='vision-itemHeader'>
-                              <strong>Face {index + 1}</strong>
-                              <span class='vision-muted'>{formatBox(face.boundingBox)}</span>
-                           </div>
-                           {#if face.rollAngle !== undefined || face.yawAngle !== undefined}
-                              <p class='vision-muted'>
-                                 {[ formatAngle(face.rollAngle) && `roll ${formatAngle(face.rollAngle)}`, formatAngle(face.yawAngle) && `yaw ${formatAngle(face.yawAngle)}` ]
-                                    .filter(Boolean)
-                                    .join(', ')}
+                        {:else}
+                           <p class='vision-note'>No barcodes in this image.</p>
+                        {/each}
+                     </ResultBlock>
+                  {:else if tool === 'faces'}
+                     <ResultBlock title='Faces' meta={[ `${result.length} found`, ...meta ]} raw={result} data-testid='vision-result'>
+                        {#each result as face, index (index)}
+                           <div class='vision-item'>
+                              <p class='vision-itemHeader'>
+                                 <strong>Face {index + 1}</strong>
+                                 <span class='vision-muted'>
+                                    {[ formatBox(face.boundingBox), formatAngle(face.rollAngle) && `roll ${formatAngle(face.rollAngle)}`, formatAngle(face.yawAngle) && `yaw ${formatAngle(face.yawAngle)}` ]
+                                       .filter(Boolean)
+                                       .join(' · ')}
+                                 </span>
                               </p>
-                           {/if}
-                           {#if face.attributes}
-                              {#if face.attributes.smilingProbability !== undefined}
-                                 <Meter label='Smiling' value={face.attributes.smilingProbability} />
+                              {#if face.attributes}
+                                 {#if face.attributes.smilingProbability !== undefined}
+                                    <Meter label='Smiling' value={face.attributes.smilingProbability} />
+                                 {/if}
+                                 {#if face.attributes.leftEyeOpenProbability !== undefined}
+                                    <Meter label='Left eye open' value={face.attributes.leftEyeOpenProbability} />
+                                 {/if}
+                                 {#if face.attributes.rightEyeOpenProbability !== undefined}
+                                    <Meter label='Right eye open' value={face.attributes.rightEyeOpenProbability} />
+                                 {/if}
                               {/if}
-                              {#if face.attributes.leftEyeOpenProbability !== undefined}
-                                 <Meter label='Left eye open' value={face.attributes.leftEyeOpenProbability} />
+                              {#if face.landmarks}
+                                 <p class='vision-muted'>Landmarks: {Object.keys(face.landmarks).join(', ') || 'none'}</p>
                               {/if}
-                              {#if face.attributes.rightEyeOpenProbability !== undefined}
-                                 <Meter label='Right eye open' value={face.attributes.rightEyeOpenProbability} />
-                              {/if}
+                           </div>
+                        {:else}
+                           <p class='vision-note'>No faces in this image.</p>
+                        {/each}
+                     </ResultBlock>
+                  {:else}
+                     <ResultBlock title='Labels' meta={[ `${result.length} ${result.length === 1 ? 'label' : 'labels'}`, ...meta ]} raw={result} data-testid='vision-result'>
+                        {#each result as label, index (label.identifier)}
+                           {#if index === 0}
+                              <p class='vision-topLabel'>
+                                 {label.identifier}
+                                 <span class='vision-topScore'>{formatPercent(label.confidence)}</span>
+                              </p>
+                           {:else}
+                              <Meter label={label.identifier} value={label.confidence} />
                            {/if}
-                           {#if face.landmarks}
-                              <p class='vision-muted'>Landmarks: {Object.keys(face.landmarks).join(', ') || 'none'}</p>
-                           {/if}
-                        </div>
-                     {:else}
-                        <p class='vision-note'>No faces found in this image.</p>
-                     {/each}
-                  </ResultBlock>
-               {:else}
-                  <ResultBlock title='Labels' meta={[ `${result.length} label(s)`, ...meta ]} raw={result} data-testid='vision-result'>
-                     {#each result as label (label.identifier)}
-                        <Meter label={label.identifier} value={label.confidence} />
-                     {:else}
-                        <p class='vision-note'>No labels above the minimum confidence.</p>
-                     {/each}
-                  </ResultBlock>
-               {/if}
-            {/snippet}
-         </OperationOutput>
+                        {:else}
+                           <p class='vision-note'>No labels above the minimum confidence.</p>
+                        {/each}
+                     </ResultBlock>
+                  {/if}
+               {/snippet}
+            </OperationOutput>
+         {/if}
       </div>
    </Panel>
 </Page>
@@ -389,11 +390,7 @@
          display: flex;
          flex-wrap: wrap;
          align-items: center;
-         gap: var(--space-2);
-      }
-
-      &-sourcesLabel {
-         color: var(--color-text-muted);
+         gap: var(--space-2) var(--space-3);
       }
 
       &-samples {
@@ -412,12 +409,11 @@
          position: relative;
          align-self: center;
          overflow: hidden;
-         border: 1px solid var(--color-border);
          border-radius: var(--radius-md);
-         background: var(--color-surface-sunken);
+         background: var(--color-inset);
 
          img {
-            max-height: 22rem;
+            max-height: 24rem;
             object-fit: contain;
          }
       }
@@ -426,7 +422,7 @@
          position: absolute;
          border: 2px solid var(--color-overlay-stroke);
          border-radius: var(--radius-sm);
-         box-shadow: 0 0 0 1px rgb(0 0 0 / 50%);
+         box-shadow: 0 0 0 1px var(--color-overlay-halo);
          pointer-events: none;
       }
 
@@ -435,7 +431,7 @@
          flex-wrap: wrap;
          justify-content: space-between;
          gap: var(--space-2);
-         color: var(--color-text-muted);
+         color: var(--color-text-faint);
          font-size: var(--font-size-sm);
       }
 
@@ -445,19 +441,26 @@
          gap: var(--space-4);
       }
 
-      &-note,
-      &-muted {
+      &-checks {
+         display: flex;
+         flex-wrap: wrap;
+         gap: var(--space-2) var(--space-5);
+      }
+
+      &-note {
          color: var(--color-text-muted);
       }
 
       &-muted {
+         color: var(--color-text-faint);
          font-size: var(--font-size-sm);
+         font-weight: var(--font-weight-regular);
       }
 
       &-text {
          overflow: auto;
          max-height: 20rem;
-         font-size: var(--font-size-sm);
+         font-size: var(--font-size-result);
          line-height: var(--line-height-prose);
          white-space: pre-wrap;
       }
@@ -476,12 +479,36 @@
       &-itemHeader {
          display: flex;
          flex-wrap: wrap;
-         align-items: center;
-         gap: var(--space-2);
+         align-items: baseline;
+         gap: var(--space-1) var(--space-3);
+         font-size: var(--font-size-result);
+      }
+
+      &-kicker {
+         color: var(--color-text-faint);
+         font-size: var(--font-size-xs);
+         letter-spacing: var(--tracking-caps);
+         text-transform: uppercase;
       }
 
       &-value {
+         font-size: var(--font-size-result);
          overflow-wrap: anywhere;
+      }
+
+      &-topLabel {
+         display: flex;
+         align-items: baseline;
+         gap: var(--space-3);
+         font-size: var(--font-size-2xl);
+         font-weight: var(--font-weight-semibold);
+         letter-spacing: var(--tracking-tight);
+      }
+
+      &-topScore {
+         color: var(--area-strong);
+         font-size: var(--font-size-lg);
+         font-variant-numeric: tabular-nums;
       }
    }
 </style>

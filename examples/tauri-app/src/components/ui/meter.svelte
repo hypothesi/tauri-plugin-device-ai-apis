@@ -36,7 +36,7 @@
       &-fill {
          display: block;
          height: 100%;
-         background: var(--color-accent);
+         background: var(--area-solid);
          transform-origin: left;
       }
 

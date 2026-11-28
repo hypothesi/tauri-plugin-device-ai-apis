@@ -5,17 +5,19 @@
     * @type {{
     *    title: string,
     *    description: string,
+    *    icon?: import('svelte').Component<any>,
     *    featureKeys?: readonly string[],
     *    layout?: 'columns' | 'stack',
     *    actions?: import('svelte').Snippet,
+    *    figure?: import('svelte').Snippet,
     *    children: import('svelte').Snippet,
     * }}
     */
-   let { title, description, featureKeys = [], layout = 'columns', actions, children } = $props();
+   let { title, description, icon, featureKeys = [], layout = 'columns', actions, figure, children } = $props();
 </script>
 
 <div class='page'>
-   <PageHeader {title} {description} {featureKeys} {actions} />
+   <PageHeader {title} {description} {icon} {featureKeys} {actions} {figure} />
    <div class={['page-content', `page-content--${layout}`]}>
       {@render children()}
    </div>
@@ -25,7 +27,7 @@
    .page {
       display: flex;
       flex-direction: column;
-      gap: var(--space-5);
+      gap: var(--space-6);
       width: 100%;
       max-width: var(--size-content-max);
       margin-inline: auto;
@@ -33,7 +35,7 @@
       &-content {
          display: grid;
          align-items: start;
-         gap: var(--space-4);
+         gap: var(--space-5);
 
          &--columns {
             grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--size-column-min)), 1fr));

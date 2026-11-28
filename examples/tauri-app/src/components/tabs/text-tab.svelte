@@ -14,13 +14,14 @@
    import SelectField from '../ui/select-field.svelte';
    import StatusBadge from '../ui/status-badge.svelte';
    import TextField from '../ui/text-field.svelte';
+   import { getUnavailableReason } from '../../lib/capabilities.svelte.js';
    import { listFeatureKeys, sampleLanguageTexts, translationLanguages } from '../../lib/demo-config.js';
    import { formatDuration, formatPercent, getLanguageName } from '../../lib/format.js';
    import { Operation } from '../../lib/Operation.svelte.js';
 
    const AVAILABILITY_BADGES = Object.freeze({
       installed: { tone: 'success', label: 'Model installed' },
-      supported: { tone: 'warning', label: 'Supported, model download needed' },
+      supported: { tone: 'warning', label: 'Model download needed' },
       unsupported: { tone: 'danger', label: 'Pair not supported' },
    });
 
@@ -33,7 +34,12 @@
        from = $state('en'),
        to = $state('es');
 
-   const isSamePair = $derived(from === to),
+   // Alternatives below one percent are noise next to the detected language.
+   const MIN_ALTERNATIVE_CONFIDENCE = 0.01;
+
+   const identifyUnavailable = $derived(getUnavailableReason('languageIdentification')),
+         translateUnavailable = $derived(getUnavailableReason('translation')),
+         isSamePair = $derived(from === to),
          pairStatus = $derived(availability.result?.status),
          badge = $derived(pairStatus ? AVAILABILITY_BADGES[pairStatus] : null);
 
@@ -41,7 +47,7 @@
       const source = from,
             target = to;
 
-      if (source === target) {
+      if (source === target || translateUnavailable) {
          return;
       }
 
@@ -58,6 +64,13 @@
          );
       });
    });
+
+   /** @param {import('@hypothesi/tauri-plugin-device-ai-apis').LanguageIdentification} result */
+   function listAlternatives(result) {
+      return (result.alternatives ?? []).filter((item) => {
+         return item.confidence >= MIN_ALTERNATIVE_CONFIDENCE;
+      });
+   }
 
    function runIdentify() {
       identify.run(
@@ -92,18 +105,20 @@
 
 <Page
    title='Text'
-   description='Identify the language of a passage and translate it with on-device models.'
+   description='Language identification and on-device translation.'
+   icon={Languages}
    featureKeys={listFeatureKeys('text')}
 >
-   <Panel title='Language identification' api='text.identifyLanguage'>
-      <TextField label='Text' bind:value={identifyInput} multiline rows={4} disabled={identify.isPending} />
+   <Panel title='Identify language' api='text.identifyLanguage' unavailable={identifyUnavailable}>
+      <TextField label='Text' bind:value={identifyInput} multiline rows={3} disabled={identify.isPending || Boolean(identifyUnavailable)} />
 
       <div class='text-samples' role='group' aria-label='Sample text'>
          {#each sampleLanguageTexts as sample (sample.label)}
             <Button
                size='sm'
+               variant='ghost'
                label={sample.label}
-               disabled={identify.isPending}
+               disabled={identify.isPending || Boolean(identifyUnavailable)}
                aria-pressed={identifyInput === sample.value}
                onclick={() => {
                   identifyInput = sample.value;
@@ -119,89 +134,92 @@
             label='Identify'
             pendingLabel='Identifying'
             isPending={identify.isPending}
-            disabled={!identifyInput.trim()}
+            disabled={!identifyInput.trim() || Boolean(identifyUnavailable)}
             data-action='identify-language'
             onclick={runIdentify}
          />
       </div>
 
-      <OperationOutput operation={identify} emptyIcon={Languages} emptyMessage='Pick a sample or type any text, then identify it.'>
-         {#snippet children(result)}
-            <ResultBlock
-               title='Detected language'
-               meta={[ identify.durationMs !== null && formatDuration(identify.durationMs) ]}
-               raw={result}
-               data-testid='language-result'
-            >
-               <p class='text-language'>
-                  <strong>{getLanguageName(result.language)}</strong>
-                  <code>{result.language}</code>
-               </p>
-               <Meter label='Confidence' value={result.confidence} />
-               {#if result.alternatives?.length}
-                  <p class='text-subheading'>Alternatives</p>
-                  {#each result.alternatives as alternative (alternative.language)}
-                     <Meter label={`${getLanguageName(alternative.language)} (${alternative.language})`} value={alternative.confidence} />
+      {#if !identifyUnavailable}
+         <OperationOutput operation={identify} emptyMessage='Pick a sample or type any text.'>
+            {#snippet children(result)}
+               {@const alternatives = listAlternatives(result)}
+               <ResultBlock
+                  title='Detected language'
+                  meta={[ identify.durationMs !== null && formatDuration(identify.durationMs) ]}
+                  raw={result}
+                  data-testid='language-result'
+               >
+                  <p class='text-language'>
+                     {getLanguageName(result.language)}
+                     <code class='text-code'>{result.language}</code>
+                  </p>
+                  <Meter label='Confidence' value={result.confidence} />
+                  {#each alternatives as alternative (alternative.language)}
+                     <Meter label={getLanguageName(alternative.language)} value={alternative.confidence} />
                   {/each}
-               {/if}
-            </ResultBlock>
-         {/snippet}
-      </OperationOutput>
+               </ResultBlock>
+            {/snippet}
+         </OperationOutput>
+      {/if}
    </Panel>
 
-   <Panel title='Translation' api={[ 'text.checkTranslationAvailability', 'text.translate' ]}>
-      <TextField label='Text' bind:value={translateInput} multiline rows={4} disabled={translate.isPending} />
+   <Panel title='Translate' api='text.translate' unavailable={translateUnavailable}>
+      <TextField label='Text' bind:value={translateInput} multiline rows={3} disabled={translate.isPending || Boolean(translateUnavailable)} />
 
       <div class='text-pair'>
-         <SelectField label='From' bind:value={from} options={translationLanguages} disabled={translate.isPending} />
+         <SelectField label='From' bind:value={from} options={translationLanguages} disabled={translate.isPending || Boolean(translateUnavailable)} />
          <Button
             variant='ghost'
             icon={ArrowLeftRight}
             ariaLabel='Swap languages'
-            disabled={translate.isPending}
+            disabled={translate.isPending || Boolean(translateUnavailable)}
             onclick={swap}
          />
-         <SelectField label='To' bind:value={to} options={translationLanguages} disabled={translate.isPending} />
+         <SelectField label='To' bind:value={to} options={translationLanguages} disabled={translate.isPending || Boolean(translateUnavailable)} />
       </div>
 
-      <p class='text-availability' aria-live='polite'>
-         {#if isSamePair}
-            <StatusBadge tone='neutral' label='Choose two different languages' />
-         {:else if availability.isPending}
-            <StatusBadge tone='neutral' label='Checking availability' />
-         {:else if availability.error}
-            <StatusBadge tone='warning' label='Availability unknown' title={availability.error.message} />
-         {:else if badge}
-            <StatusBadge tone={badge.tone} label={badge.label} data-testid='translation-availability' />
-         {/if}
-      </p>
-
-      <div>
+      <div class='text-actions'>
          <Button
             variant='primary'
             icon={Play}
             label='Translate'
             pendingLabel='Translating'
             isPending={translate.isPending}
-            disabled={!translateInput.trim() || isSamePair || pairStatus === 'unsupported'}
+            disabled={!translateInput.trim() || isSamePair || pairStatus === 'unsupported' || Boolean(translateUnavailable)}
             data-action='translate'
             onclick={runTranslate}
          />
+         {#if !translateUnavailable}
+            <span class='text-availability' aria-live='polite'>
+               {#if isSamePair}
+                  <StatusBadge tone='neutral' label='Choose two languages' />
+               {:else if availability.isPending}
+                  <StatusBadge tone='neutral' label='Checking' />
+               {:else if availability.error}
+                  <StatusBadge tone='warning' label='Availability unknown' title={availability.error.message} />
+               {:else if badge}
+                  <StatusBadge tone={badge.tone} label={badge.label} data-testid='translation-availability' />
+               {/if}
+            </span>
+         {/if}
       </div>
 
-      <OperationOutput operation={translate} emptyIcon={ArrowLeftRight} emptyMessage='The translation appears here.'>
-         {#snippet children(result)}
-            <ResultBlock
-               title='Translation'
-               meta={[ `${result.sourceLanguage} -> ${result.targetLanguage}`, translate.durationMs !== null && formatDuration(translate.durationMs) ]}
-               copyText={result.translatedText}
-               raw={result}
-               data-testid='translation-result'
-            >
-               <p class='text-output'>{result.translatedText}</p>
-            </ResultBlock>
-         {/snippet}
-      </OperationOutput>
+      {#if !translateUnavailable}
+         <OperationOutput operation={translate} emptyMessage='checkTranslationAvailability() runs whenever the pair changes.'>
+            {#snippet children(result)}
+               <ResultBlock
+                  title={`${getLanguageName(result.sourceLanguage)} to ${getLanguageName(result.targetLanguage)}`}
+                  meta={[ translate.durationMs !== null && formatDuration(translate.durationMs) ]}
+                  copyText={result.translatedText}
+                  raw={result}
+                  data-testid='translation-result'
+               >
+                  <p class='text-output'>{result.translatedText}</p>
+               </ResultBlock>
+            {/snippet}
+         </OperationOutput>
+      {/if}
    </Panel>
 </Page>
 
@@ -216,19 +234,17 @@
       &-language {
          display: flex;
          align-items: baseline;
-         gap: var(--space-2);
-         font-size: var(--font-size-xl);
-
-         code {
-            color: var(--color-text-muted);
-            font-size: var(--font-size-md);
-         }
+         gap: var(--space-3);
+         font-size: var(--font-size-2xl);
+         font-weight: var(--font-weight-semibold);
+         letter-spacing: var(--tracking-tight);
       }
 
-      &-subheading {
-         color: var(--color-text-muted);
-         font-size: var(--font-size-sm);
-         font-weight: var(--font-weight-medium);
+      &-code {
+         color: var(--area-strong);
+         font-size: var(--font-size-md);
+         font-weight: var(--font-weight-regular);
+         letter-spacing: 0;
       }
 
       &-pair {
@@ -238,12 +254,17 @@
          gap: var(--space-2);
       }
 
-      &-availability {
-         min-height: 1.25rem;
+      &-actions {
+         display: flex;
+         flex-wrap: wrap;
+         align-items: center;
+         gap: var(--space-2) var(--space-3);
       }
 
       &-output {
-         font-size: var(--font-size-lg);
+         font-size: var(--font-size-xl);
+         font-weight: var(--font-weight-medium);
+         letter-spacing: -0.01em;
          line-height: var(--line-height-prose);
       }
    }
