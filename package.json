@@ -47,6 +47,7 @@
     "dev": "cd examples/tauri-app && npm run tauri dev",
     "predev": "npm run build",
     "prepare": "husky",
+    "qa": "node scripts/qa-runner.mjs",
     "prepublishOnly": "npm run build",
     "release:validate": "node ./scripts/validate-release.mjs",
     "lint": "oxlint .",

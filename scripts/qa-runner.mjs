@@ -1,215 +1,298 @@
-import fs from 'node:fs';
+#!/usr/bin/env node
+/**
+ * End-to-end QA for the demo app in examples/tauri-app.
+ *
+ * Drives a running debug build through its automation bridge: opens every tab, saves a
+ * screenshot of each, runs the in-app test suite (the same expectations the Tests tab
+ * uses) and exits non-zero when anything fails.
+ *
+ * Start the app first:   cd examples/tauri-app && npm run tauri:dev:automation
+ * Then run:              npm run qa [-- --out <dir>]
+ *
+ * Options (flag or environment variable):
+ *   --out <dir>   QA_OUTPUT_DIR   Where screenshots go. Default: a new temporary directory.
+ *   --url <url>   QA_BRIDGE_URL   Bridge address. Default: ws://127.0.0.1:9223.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
 
-const ARTIFACT_DIR =
-  '/Users/mluedke/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/c0f38b56-3831-4ac5-87f1-19ffa091bfaa';
+const DEFAULT_BRIDGE_URL = "ws://127.0.0.1:9223",
+  CONNECT_TIMEOUT_MS = 10_000,
+  COMMAND_TIMEOUT_MS = 60_000,
+  SUITE_TIMEOUT_MS = 300_000,
+  POLL_INTERVAL_MS = 1_000,
+  TAB_SETTLE_MS = 400;
 
-const client = new WebSocket('ws://localhost:9223');
+const TABS = Object.freeze([
+  "capabilities",
+  "speech",
+  "vision",
+  "text",
+  "llm",
+  "tests",
+  "activity",
+]);
 
-function send(ws, command, args = {}) {
-  const id = `req_${Math.random()}`;
-  return new Promise((resolve, reject) => {
-    function handler(event) {
-      try {
-        const res = JSON.parse(event.data);
-        if (res.id === id) {
-          ws.removeEventListener('message', handler);
-          if (res.success) {
-            resolve(res.data);
-          } else {
-            reject(new Error(res.error || 'Failed'));
-          }
-        }
-      } catch {
-        // ignore other messages
-      }
-    }
-    ws.addEventListener('message', handler);
-    ws.send(JSON.stringify({ id, command, args }));
+const { values: options } = parseArgs({
+  options: {
+    out: { type: "string" },
+    url: { type: "string" },
+  },
+});
+
+const outputDir =
+    options.out ??
+    process.env.QA_OUTPUT_DIR ??
+    fs.mkdtempSync(path.join(os.tmpdir(), "device-ai-qa-")),
+  bridgeURL = options.url ?? process.env.QA_BRIDGE_URL ?? DEFAULT_BRIDGE_URL;
+
+/** @type {string[]} */
+const failures = [];
+
+let nextRequestID = 0;
+
+/**
+ * @param {number} ms
+ */
+function wait(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
   });
 }
 
-function evalInApp(code) {
-  return send(client, 'execute_js', { script: code });
-}
+/**
+ * @param {string} name
+ * @param {boolean} passed
+ * @param {string} details
+ */
+function check(name, passed, details) {
+  console.log(`${passed ? "PASS" : "FAIL"}  ${name}: ${details}`);
 
-async function takeScreenshot(name) {
-  const base64 = await send(client, 'capture_native_screenshot', { format: 'png' });
-  const clean = base64.replace(/^data:image\/png;base64,/, '');
-  const outPath = `${ARTIFACT_DIR}/${name}`;
-  fs.writeFileSync(outPath, Buffer.from(clean, 'base64'));
-  console.log(`Saved screenshot: ${outPath}`);
-  return outPath;
-}
-
-client.onopen = async () => {
-  console.log('Connected to Tauri App!');
-  try {
-    // 1. Capabilities
-    console.log('\n[1] Testing get_capabilities...');
-    const caps = await evalInApp(`
-      const caps = await window.__TAURI__.core.invoke('plugin:device-ai-apis|get_capabilities');
-      return caps;
-    `);
-    console.log('Capabilities result:', JSON.stringify(caps, null, 2));
-    await takeScreenshot('qa_01_capabilities.png');
-
-    // 2. Language ID
-    console.log('\n[2] Testing text_identify_language...');
-    const lang = await evalInApp(`
-      const lang = await window.__TAURI__.core.invoke('plugin:device-ai-apis|text_identify_language', {
-        text: "Bonjour, comment allez-vous? Je suis très heureux de vous rencontrer."
-      });
-      return lang;
-    `);
-    console.log('Language ID Result:', lang);
-
-    // 3. Translation availability
-    console.log('\n[3] Testing text_check_translation_availability...');
-    const transAvail = await evalInApp(`
-      const avail = await window.__TAURI__.core.invoke('plugin:device-ai-apis|text_check_translation_availability', {
-        from: "en",
-        to: "es"
-      });
-      return avail;
-    `);
-    console.log('Translation Availability:', transAvail);
-
-    // 4. Translate text
-    console.log('\n[4] Testing text_translate...');
-    try {
-      const translation = await evalInApp(`
-        const t = await window.__TAURI__.core.invoke('plugin:device-ai-apis|text_translate', {
-          text: "Hello, how are you today?",
-          from: "en",
-          to: "es"
-        });
-        return t;
-      `);
-      console.log('Translation Result:', translation);
-    } catch (err) {
-      console.log('Translation handled expected status (model not downloaded):', err.message);
-    }
-
-    // 5. LLM Check Availability
-    console.log('\n[5] Testing llm_check_availability...');
-    const llmAvail = await evalInApp(`
-      const a = await window.__TAURI__.core.invoke('plugin:device-ai-apis|llm_check_availability');
-      return a;
-    `);
-    console.log('LLM Availability:', llmAvail);
-
-    // 6. LLM Model Info
-    console.log('\n[6] Testing llm_get_model_info...');
-    try {
-      const modelInfo = await evalInApp(`
-        const info = await window.__TAURI__.core.invoke('plugin:device-ai-apis|llm_get_model_info');
-        return info;
-      `);
-      console.log('LLM Model Info:', modelInfo);
-    } catch (err) {
-      console.log('LLM Model Info status:', err.message);
-    }
-
-    // 7. Speech Voices
-    console.log('\n[7] Testing speech_get_voices...');
-    const voices = await evalInApp(`
-      const v = await window.__TAURI__.core.invoke('plugin:device-ai-apis|speech_get_voices');
-      return { count: v.length, sample: v.slice(0, 3) };
-    `);
-    console.log('Speech Voices:', voices);
-
-    // 8. OCR on sample file
-    console.log('\n[8] Testing vision_recognize_text...');
-    const ocrResult = await evalInApp(`
-      const resp = await fetch('/samples/ocr_text.png');
-      const blob = await resp.blob();
-      const base64 = await new Promise(r => {
-        const reader = new FileReader();
-        reader.onloadend = () => r(reader.result.split(',')[1]);
-        reader.readAsDataURL(blob);
-      });
-      const ocr = await window.__TAURI__.core.invoke('plugin:device-ai-apis|vision_recognize_text', {
-        image: { base64 },
-        options: null
-      });
-      return ocr;
-    `);
-    console.log('OCR Result text:', JSON.stringify(ocrResult?.text));
-
-    // 9. Barcode detection on sample file
-    console.log('\n[9] Testing vision_detect_barcodes...');
-    const barcodeResult = await evalInApp(`
-      const resp = await fetch('/samples/barcode.png');
-      const blob = await resp.blob();
-      const base64 = await new Promise(r => {
-        const reader = new FileReader();
-        reader.onloadend = () => r(reader.result.split(',')[1]);
-        reader.readAsDataURL(blob);
-      });
-      const b = await window.__TAURI__.core.invoke('plugin:device-ai-apis|vision_detect_barcodes', {
-        image: { base64 },
-        options: null
-      });
-      return b;
-    `);
-    console.log('Barcode Result:', barcodeResult);
-
-    // 10. Face detection on sample file
-    console.log('\n[10] Testing vision_detect_faces...');
-    const faceResult = await evalInApp(`
-      const resp = await fetch('/samples/face_detection.jpg');
-      const blob = await resp.blob();
-      const base64 = await new Promise(r => {
-        const reader = new FileReader();
-        reader.onloadend = () => r(reader.result.split(',')[1]);
-        reader.readAsDataURL(blob);
-      });
-      const f = await window.__TAURI__.core.invoke('plugin:device-ai-apis|vision_detect_faces', {
-        image: { base64 },
-        options: null
-      });
-      return f;
-    `);
-    console.log('Face Result count:', faceResult?.length);
-
-    // 11. Image classification on sample file
-    console.log('\n[11] Testing vision_classify_image...');
-    const classifyResult = await evalInApp(`
-      const resp = await fetch('/samples/classification.jpg');
-      const blob = await resp.blob();
-      const base64 = await new Promise(r => {
-        const reader = new FileReader();
-        reader.onloadend = () => r(reader.result.split(',')[1]);
-        reader.readAsDataURL(blob);
-      });
-      const c = await window.__TAURI__.core.invoke('plugin:device-ai-apis|vision_classify_image', {
-        image: { base64 },
-        options: null
-      });
-      return c;
-    `);
-    console.log('Classify Result (top 3):', classifyResult?.slice(0, 3));
-
-    // UI Tab navigation and screenshots
-    console.log('\n[12] Navigating UI tabs and capturing screenshots...');
-    const tabs = ['capabilities', 'speech', 'vision', 'text', 'llm', 'logs', 'tests'];
-    for (const tab of tabs) {
-      await evalInApp(`
-        const btn = Array.from(document.querySelectorAll('button.nav-btn'))
-          .find(b => b.innerText.toLowerCase().includes('${tab.slice(0, 4)}'));
-        btn?.click();
-      `);
-      await new Promise(r => setTimeout(r, 600));
-      await takeScreenshot(`qa_tab_${tab}.png`);
-      console.log(`Captured screenshot for tab: ${tab}`);
-    }
-
-    console.log('\n=============================================');
-    console.log('   ALL QA TEST CHECKS PASSED SUCCESSFULLY!   ');
-    console.log('=============================================');
-    process.exit(0);
-  } catch (err) {
-    console.error('QA Test Error:', err);
-    process.exit(1);
+  if (!passed) {
+    failures.push(name);
   }
-};
+}
+
+/**
+ * @returns {Promise<WebSocket>}
+ */
+function connect() {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(bridgeURL),
+      timer = setTimeout(() => {
+        socket.close();
+        reject(new Error(`Timed out after ${CONNECT_TIMEOUT_MS} ms connecting to ${bridgeURL}.`));
+      }, CONNECT_TIMEOUT_MS);
+
+    socket.addEventListener("open", () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.addEventListener("error", () => {
+      clearTimeout(timer);
+      reject(
+        new Error(
+          `Could not connect to ${bridgeURL}. Start the demo with ` +
+            "`cd examples/tauri-app && npm run tauri:dev:automation` (debug build with the automation bridge).",
+        ),
+      );
+    });
+  });
+}
+
+/**
+ * @param {WebSocket} socket
+ * @param {string} command
+ * @param {Record<string, unknown>} args
+ */
+function send(socket, command, args = {}) {
+  nextRequestID += 1;
+
+  const id = `qa-${nextRequestID}`;
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`${command} timed out after ${COMMAND_TIMEOUT_MS} ms.`));
+    }, COMMAND_TIMEOUT_MS);
+
+    function cleanup() {
+      clearTimeout(timer);
+      socket.removeEventListener("message", handleMessage);
+      socket.removeEventListener("close", handleClose);
+    }
+
+    /** @param {MessageEvent} event */
+    function handleMessage(event) {
+      let response;
+
+      try {
+        response = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+
+      if (response.id !== id) {
+        return;
+      }
+
+      cleanup();
+
+      if (response.success) {
+        resolve(response.data);
+        return;
+      }
+
+      reject(new Error(`${command} failed: ${response.error ?? "unknown error"}`));
+    }
+
+    function handleClose() {
+      cleanup();
+      reject(new Error(`The app closed the connection during ${command}.`));
+    }
+
+    socket.addEventListener("message", handleMessage);
+    socket.addEventListener("close", handleClose);
+    socket.send(JSON.stringify({ id, command, args }));
+  });
+}
+
+/**
+ * @param {WebSocket} socket
+ * @param {string} script Body of an async function; its `return` value is sent back.
+ */
+function evaluate(socket, script) {
+  return send(socket, "execute_js", { script });
+}
+
+/**
+ * @param {WebSocket} socket
+ * @param {string} name
+ */
+async function saveScreenshot(socket, name) {
+  const response = await send(socket, "capture_native_screenshot", { format: "png" }),
+    dataURL = typeof response === "string" ? response : response.dataUrl,
+    filePath = path.join(outputDir, name);
+
+  fs.writeFileSync(filePath, Buffer.from(dataURL.slice(dataURL.indexOf(",") + 1), "base64"));
+  return filePath;
+}
+
+/**
+ * @param {WebSocket} socket
+ */
+async function checkTabs(socket) {
+  for (const tab of TABS) {
+    const state = await evaluate(
+      socket,
+      `document.querySelector('[data-nav="${tab}"]').click();
+       await new Promise((resolve) => { setTimeout(resolve, ${TAB_SETTLE_MS}); });
+       const page = document.querySelector('[data-tab="${tab}"]');
+       return { isVisible: Boolean(page) && !page.hidden, heading: page?.querySelector('h1')?.textContent ?? '' };`,
+    );
+
+    check(`tab ${tab}`, state.isVisible && state.heading.length > 0, `heading "${state.heading}"`);
+    console.log(`      screenshot ${await saveScreenshot(socket, `tab-${tab}.png`)}`);
+  }
+}
+
+/**
+ * @param {WebSocket} socket
+ */
+async function runInAppSuite(socket) {
+  await evaluate(socket, `document.querySelector('[data-nav="tests"]').click(); return true;`);
+  await wait(TAB_SETTLE_MS);
+
+  const hasButton = await evaluate(
+    socket,
+    `const button = document.querySelector('[data-action="run-tests"]');
+     if (!button || button.disabled) { return false; }
+     button.click();
+     return true;`,
+  );
+
+  check(
+    "start in-app test suite",
+    hasButton,
+    hasButton ? "started" : "Run tests button missing or disabled",
+  );
+
+  if (!hasButton) {
+    return;
+  }
+
+  const deadline = Date.now() + SUITE_TIMEOUT_MS;
+
+  let state = "";
+
+  while (Date.now() < deadline) {
+    await wait(POLL_INTERVAL_MS);
+    state = await evaluate(
+      socket,
+      `return document.querySelector('[data-testid="test-summary"]')?.dataset.state ?? '';`,
+    );
+
+    if (state === "done") {
+      break;
+    }
+  }
+
+  check(
+    "in-app test suite finished",
+    state === "done",
+    state === "done" ? "done" : `still "${state}" after timeout`,
+  );
+
+  const results = await evaluate(
+    socket,
+    `return [...document.querySelectorAll('[data-test-id]')].map((item) => {
+       return {
+         id: item.dataset.testId,
+         status: item.dataset.status,
+         details: item.querySelector('.tests-itemDetails')?.textContent ?? '',
+       };
+     });`,
+  );
+
+  check("in-app tests listed", results.length > 0, `${results.length} tests`);
+
+  for (const result of results) {
+    if (result.status === "skipped") {
+      console.log(`SKIP  ${result.id}: ${result.details}`);
+      continue;
+    }
+
+    check(result.id, result.status === "pass", `${result.status}. ${result.details}`);
+  }
+
+  console.log(`      screenshot ${await saveScreenshot(socket, "tests-result.png")}`);
+}
+
+async function main() {
+  fs.mkdirSync(outputDir, { recursive: true });
+  console.log(`Bridge: ${bridgeURL}`);
+  console.log(`Output: ${outputDir}\n`);
+
+  const socket = await connect(),
+    title = await evaluate(socket, "return document.title;");
+
+  check("app loaded", title === "Device AI Demo", `title "${title}"`);
+
+  await checkTabs(socket);
+  await runInAppSuite(socket);
+  socket.close();
+
+  console.log(
+    failures.length
+      ? `\n${failures.length} check(s) failed: ${failures.join(", ")}`
+      : "\nAll checks passed.",
+  );
+  process.exitCode = failures.length ? 1 : 0;
+}
+
+main().catch((error) => {
+  console.error(`\nQA run aborted: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});
