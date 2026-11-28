@@ -75,9 +75,10 @@ committed, so run cargo with `--locked` in CI and release scripts. See `RELEASIN
 * Root crate `tauri-plugin-device-ai-apis` (`src/`): the Tauri plugin. `commands/` holds the
   command handlers, and `desktop.rs` and `mobile.rs` are the platform adapters. On desktop it
   calls the `device-ai` crate; on mobile it calls the native plugins.
-* `crates/device-ai`: the Rust crate with the platform implementations. `macos.rs` uses
-  Apple frameworks, `windows.rs` covers Windows, and the Swift bridge in `src/swift/`
-  (FoundationModels and Translation) is compiled by `build.rs` with `swiftc`. Set
+* `crates/device-ai`: the Rust crate with the platform implementations. `src/macos/` uses
+  Apple frameworks and `src/windows/` covers Windows, with one module per Cargo feature.
+  The Swift bridge in `src/swift/` (FoundationModels and Translation) is compiled by
+  `build.rs` with `swiftc`. Set
   `DEVICE_AI_REQUIRE_SWIFT_BRIDGE=1` to make a failed Swift compile fail the build.
 * `ios/` (Swift) and `android/` (Kotlin) are the native Tauri mobile plugins.
 * `guest-js/`: the TypeScript API, bundled by rollup into `dist-js/` and published to npm as

@@ -10,10 +10,10 @@ This repository has three GitHub Actions workflows:
      example app build
 2. `build-platforms.yml` runs on pushes to `main` and on pull requests, and `release.yml`
    calls it with `workflow_call`:
-   * `rust-desktop` runs `cargo check` on Ubuntu and Windows (Windows covers `windows.rs`)
+   * `rust-desktop` runs `cargo check` on Ubuntu and Windows (Windows covers `src/windows/`)
    * `rust-macos` runs `cargo lint-clippy` and `cargo test --workspace` on a macOS runner,
      with `DEVICE_AI_REQUIRE_SWIFT_BRIDGE=1` so a Swift bridge compile error fails the job.
-     It is the only job that compiles and tests `macos.rs`
+     It is the only job that compiles and tests `src/macos/`
    * `rust-mobile-check` runs `cargo check --target aarch64-linux-android` (type-check
      only, no linking, no NDK). The iOS Rust target cannot be checked on Linux (Apple SDK
      headers); `ios-example` covers it on a macOS runner
