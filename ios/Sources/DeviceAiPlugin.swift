@@ -1033,13 +1033,7 @@ private func loadImage(from source: ImageSourceArgs) -> LoadedImage? {
     return LoadedImage(cgImage: cgImage, orientation: imageOrientation(image.imageOrientation))
 }
 
-/// Vision reports results relative to the upright image when it is given the EXIF
-/// orientation, so the coordinates match what the user sees.
-private func imageRequestHandler(for image: LoadedImage) -> VNImageRequestHandler {
-    return VNImageRequestHandler(cgImage: image.cgImage, orientation: image.orientation, options: [:])
-}
-
-/// The simulator has no Neural Engine or usable GPU for Vision, and face requests fail
+/// The simulator has no Neural Engine or usable GPU for Vision, and most requests fail
 /// there with "Could not create inference context" unless they run on the CPU.
 private func runOnCPUInSimulator(_ request: VNRequest) {
     #if targetEnvironment(simulator)
@@ -1056,6 +1050,23 @@ private func runOnCPUInSimulator(_ request: VNRequest) {
         request.usesCPUOnly = true
     }
     #endif
+}
+
+/// Revisions 3 and later of the barcode request use a model that finds nothing in the
+/// simulator, so the simulator uses revision 2 (iOS 15), which decodes the same formats.
+private func makeBarcodeRequest() -> VNDetectBarcodesRequest {
+    let request = VNDetectBarcodesRequest()
+    #if targetEnvironment(simulator)
+    request.revision = VNDetectBarcodesRequestRevision2
+    #endif
+    return request
+}
+
+/// Runs Vision requests on an image. Vision reports results relative to the upright image
+/// when it is given the EXIF orientation, so the coordinates match what the user sees.
+private func performVision(_ requests: [VNRequest], on image: LoadedImage) throws {
+    requests.forEach(runOnCPUInSimulator)
+    try VNImageRequestHandler(cgImage: image.cgImage, orientation: image.orientation, options: [:]).perform(requests)
 }
 
 /// Converts a Vision rectangle (normalized, bottom-left origin) to the plugin's
@@ -1207,14 +1218,14 @@ private func recognizedTextLines(in source: ImageSourceArgs) -> String {
     guard let image = loadImage(from: source) else { return "" }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    guard (try? imageRequestHandler(for: image).perform([request])) != nil else { return "" }
+    guard (try? performVision([request], on: image)) != nil else { return "" }
     return (request.results ?? []).compactMap { observation in observation.topCandidates(1).first?.string }.joined(separator: "\n")
 }
 
 private func barcodePayloads(in source: ImageSourceArgs) -> String {
     guard let image = loadImage(from: source) else { return "" }
-    let request = VNDetectBarcodesRequest()
-    guard (try? imageRequestHandler(for: image).perform([request])) != nil else { return "" }
+    let request = makeBarcodeRequest()
+    guard (try? performVision([request], on: image)) != nil else { return "" }
     return (request.results ?? []).compactMap { observation in observation.payloadStringValue }.joined(separator: ", ")
 }
 
@@ -1224,9 +1235,17 @@ private func translationCapability() async -> FeatureStatus {
     #if canImport(Translation)
     // Translating without the system UI needs TranslationSession(installedSource:target:).
     if #available(iOS 26.0, *) {
-        let languages = await LanguageAvailability().supportedLanguages.map { language in language.minimalIdentifier }
-        guard !languages.isEmpty else { return .unavailable }
-        return .onDevice(supportedLanguages: Array(Set(languages)).sorted())
+        let availability = LanguageAvailability()
+        let languages = await availability.supportedLanguages
+        guard let source = languages.first, let target = languages.first(where: { language in language != source }) else {
+            return .unavailable
+        }
+
+        // The list can be non-empty while every pair is unsupported (the iOS Simulator does
+        // this), so one pair is checked to match what textTranslate will do.
+        guard await availability.status(from: source, to: target) != .unsupported else { return .unavailable }
+        let identifiers = Set(languages.map { language in language.minimalIdentifier })
+        return .onDevice(supportedLanguages: identifiers.sorted())
     }
     #endif
     return .unavailable
@@ -1245,8 +1264,12 @@ private func languageModelCapability() -> FeatureStatus {
 
 private func currentCapabilities() async -> Capabilities {
     let recognizer = SFSpeechRecognizer()
+    // isAvailable is false for the first recognizer created in a process, before the
+    // framework has connected to its service, so it cannot answer this at launch. A
+    // recognizer existing for the locale is the stable answer; the calls themselves check
+    // isAvailable.
     let speechRecognition = FeatureStatus(
-        available: recognizer?.isAvailable ?? false,
+        available: recognizer != nil,
         onDevice: recognizer?.supportsOnDeviceRecognition ?? false,
         requiresPermission: true,
         supportedLanguages: SFSpeechRecognizer.supportedLocales().map { locale in locale.identifier }.sorted()
@@ -2149,7 +2172,7 @@ class DeviceAiPlugin: Plugin {
         }
 
         do {
-            try imageRequestHandler(for: image).perform([request])
+            try performVision([request], on: image)
         } catch {
             invoke.reject(imageProcessingFailed(error.localizedDescription))
             return
@@ -2177,14 +2200,14 @@ class DeviceAiPlugin: Plugin {
         }
 
         let requestedFormats = Set(args.options?.formats ?? [])
-        let request = VNDetectBarcodesRequest()
+        let request = makeBarcodeRequest()
         let symbologies = requestedFormats.flatMap(barcodeSymbologies)
         if !symbologies.isEmpty {
             request.symbologies = symbologies
         }
 
         do {
-            try imageRequestHandler(for: image).perform([request])
+            try performVision([request], on: image)
         } catch {
             invoke.reject(imageProcessingFailed(error.localizedDescription))
             return
@@ -2212,19 +2235,16 @@ class DeviceAiPlugin: Plugin {
 
         let detectLandmarks = args.options?.detectLandmarks ?? false
         let classifyAttributes = args.options?.classifyAttributes ?? false
-        let handler = imageRequestHandler(for: image)
         let rectanglesRequest = VNDetectFaceRectanglesRequest()
         let landmarksRequest = VNDetectFaceLandmarksRequest()
-        runOnCPUInSimulator(rectanglesRequest)
-        runOnCPUInSimulator(landmarksRequest)
 
         do {
-            try handler.perform([rectanglesRequest])
+            try performVision([rectanglesRequest], on: image)
             if detectLandmarks {
                 // Run on its own, the landmarks request reports roll and yaw as 0. Feeding it
                 // the rectangle observations keeps the box and angles identical either way.
                 landmarksRequest.inputFaceObservations = rectanglesRequest.results ?? []
-                try handler.perform([landmarksRequest])
+                try performVision([landmarksRequest], on: image)
             }
         } catch {
             invoke.reject(imageProcessingFailed(error.localizedDescription))
@@ -2257,7 +2277,7 @@ class DeviceAiPlugin: Plugin {
 
         let request = VNClassifyImageRequest()
         do {
-            try imageRequestHandler(for: image).perform([request])
+            try performVision([request], on: image)
         } catch {
             invoke.reject(imageProcessingFailed(error.localizedDescription))
             return
