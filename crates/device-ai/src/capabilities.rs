@@ -3,7 +3,9 @@
 //! This module provides runtime detection of available AI capabilities
 //! on the current platform.
 
-use crate::models::{Capabilities, FeatureStatus};
+use crate::models::Capabilities;
+#[cfg(not(target_os = "windows"))]
+use crate::models::FeatureStatus;
 
 /// Get the capabilities available on the current platform.
 ///
@@ -20,7 +22,6 @@ pub fn get_platform_capabilities() -> Capabilities {
     };
 
     Capabilities {
-        // SFSpeechRecognizer is now implemented
         speech_recognition: FeatureStatus::available_on_device(true),
         // NSSpeechSynthesizer is fully implemented
         speech_synthesis: FeatureStatus::available_on_device(false),
@@ -40,40 +41,16 @@ pub fn get_platform_capabilities() -> Capabilities {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-pub fn get_platform_capabilities() -> Capabilities {
-    Capabilities {
-        speech_recognition: FeatureStatus::available_on_device(true),
-        speech_synthesis: FeatureStatus::available_on_device(false),
-        text_recognition: FeatureStatus::available_on_device(false),
-        barcode_detection: FeatureStatus::available_on_device(false),
-        face_detection: FeatureStatus::available_on_device(false),
-        image_classification: FeatureStatus::available_on_device(false),
-        language_identification: FeatureStatus::available_on_device(false),
-        translation: FeatureStatus::available_on_device(false),
-        language_model: FeatureStatus::unavailable(),
-    }
-}
-
+/// Windows queries the runtime, so this is the same value `DeviceAi::capabilities` returns.
 #[cfg(target_os = "windows")]
 pub fn get_platform_capabilities() -> Capabilities {
-    Capabilities {
-        speech_recognition: FeatureStatus::available_on_device(true),
-        speech_synthesis: FeatureStatus::available_on_device(false),
-        text_recognition: FeatureStatus::available_on_device(false),
-        barcode_detection: FeatureStatus::unavailable(),
-        face_detection: FeatureStatus::unavailable(),
-        image_classification: FeatureStatus::unavailable(),
-        language_identification: FeatureStatus::unavailable(),
-        translation: FeatureStatus::unavailable(),
-        // Phi Silica requires Copilot+ PC with Windows App SDK 1.7+
-        language_model: FeatureStatus::unavailable(),
-    }
+    crate::windows::get_capabilities()
 }
 
-#[cfg(target_os = "linux")]
+/// This crate has no backend for other targets. The Tauri plugin provides its own mobile
+/// bridge, so mobile apps do not use these capabilities.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn get_platform_capabilities() -> Capabilities {
-    // Linux has limited native AI capabilities
     Capabilities {
         speech_recognition: FeatureStatus::unavailable(),
         speech_synthesis: FeatureStatus::unavailable(),
@@ -87,20 +64,10 @@ pub fn get_platform_capabilities() -> Capabilities {
     }
 }
 
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_os = "windows",
-    target_os = "linux"
-)))]
-pub fn get_platform_capabilities() -> Capabilities {
-    Capabilities::default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::FeatureStatus;
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -119,6 +86,19 @@ mod tests {
         let json = serde_json::to_string(&caps).unwrap();
         assert!(json.contains("speechRecognition"));
         assert!(json.contains("available"));
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn test_unsupported_targets_report_every_feature_unavailable() {
+        let json = serde_json::to_value(get_platform_capabilities()).unwrap();
+
+        for (feature, status) in json.as_object().unwrap() {
+            assert_eq!(
+                status["available"], false,
+                "{feature} should be unavailable"
+            );
+        }
     }
 
     #[test]

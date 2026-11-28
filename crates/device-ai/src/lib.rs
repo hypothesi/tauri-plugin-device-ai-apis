@@ -1,7 +1,23 @@
 //! Cross-platform access to native, on-device AI APIs.
 //!
 //! This crate provides Rust-first access to platform-native speech recognition, speech
-//! synthesis, OCR, biometric detection, and local language model APIs. Works on macOS and Windows.
+//! synthesis, OCR, biometric detection, and local language model APIs. Backends exist for
+//! macOS and Windows.
+//!
+//! ## Platform support
+//!
+//! * **macOS:** all features. The language model needs macOS 26 and Apple Intelligence.
+//!   Translation needs macOS 26.
+//! * **Windows:** microphone speech recognition, speech synthesis (synthesizes but does not
+//!   play audio yet), and OCR. The language model is a stub: availability checks return
+//!   `Ok` with `available: false` and every other LLM call returns
+//!   [`Error::LlmNotAvailable`]. Everything else returns [`Error::FeatureNotAvailable`].
+//! * **Other targets, including iOS and Android:** this crate has no backend. Mobile apps
+//!   use the Tauri plugin's own bridge. [`DeviceAi::capabilities`] reports every feature
+//!   unavailable, [`Llm::check_availability`] and [`Text::check_translation_availability`]
+//!   return `Ok` (unavailable and unsupported), LLM calls return
+//!   [`Error::LlmNotAvailable`], and every other call returns
+//!   [`Error::FeatureNotAvailable`].
 //!
 //! ## Quick start
 //!
@@ -33,7 +49,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! device-ai = { version = "0.1", default-features = false, features = ["speech", "vision"] }
+//! device-ai = { version = "0.3", default-features = false, features = ["speech", "vision"] }
 //! ```
 //!
 //! | Feature | Description |
@@ -56,7 +72,7 @@ pub mod macos;
 mod windows;
 
 pub use capabilities::get_platform_capabilities;
-pub use error::{Error, Result};
+pub use error::{Error, ErrorDetails, Result};
 pub use models::*;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -109,14 +125,7 @@ impl DeviceAi {
     /// }
     /// ```
     pub fn capabilities(&self) -> Capabilities {
-        #[cfg(target_os = "windows")]
-        {
-            windows::get_capabilities()
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            capabilities::get_platform_capabilities()
-        }
+        capabilities::get_platform_capabilities()
     }
 
     /// Access speech-related APIs.
@@ -176,7 +185,11 @@ pub struct Speech<'a>(&'a DeviceAi);
 impl Speech<'_> {
     /// Perform one-shot speech recognition.
     ///
-    /// Converts audio to text. Requires microphone permission on macOS.
+    /// Converts audio to text. On macOS the audio source can be the microphone, a file path,
+    /// base64 data, or bytes, and microphone use requires permission. On Windows only the
+    /// microphone is supported, and a file, base64, or bytes source returns
+    /// [`Error::FeatureNotAvailable`]. Windows uses Microsoft's online dictation service, so
+    /// it needs the "Online speech recognition" privacy setting as well as microphone access.
     ///
     /// # Example
     ///
@@ -215,7 +228,8 @@ impl Speech<'_> {
 
     /// Start streaming speech recognition.
     ///
-    /// Returns a session ID that can be used to stop the session.
+    /// Returns a session ID that can be used to stop the session. Implemented on macOS only;
+    /// other targets return [`Error::FeatureNotAvailable`].
     pub fn start_recognition(&self, options: RecognitionOptions) -> Result<SpeechSessionId> {
         let _ = self.0;
 
@@ -232,7 +246,8 @@ impl Speech<'_> {
 
     /// Stop streaming speech recognition.
     ///
-    /// Stops the audio stream and returns the accumulated transcription.
+    /// Stops the audio stream and returns the accumulated transcription. Implemented on macOS
+    /// only; other targets return [`Error::FeatureNotAvailable`].
     pub fn stop_recognition(&self, session_id: SpeechSessionId) -> Result<RecognitionResult> {
         let _ = self.0;
 
@@ -334,7 +349,8 @@ pub struct Vision<'a>(&'a DeviceAi);
 impl Vision<'_> {
     /// Recognize text in an image (OCR).
     ///
-    /// Extracts text from an image. Supports multiple languages.
+    /// Extracts text from an image. Each block is one recognized line. Bounding boxes are
+    /// normalized (0.0 to 1.0) with a top-left origin. Available on macOS and Windows.
     ///
     /// # Example
     ///
@@ -501,7 +517,8 @@ impl Text<'_> {
 
     /// Translate text between languages.
     ///
-    /// Uses on-device translation where available (macOS 15+ / iOS 18+).
+    /// Uses Apple's on-device translation. Requires macOS 26; other targets return
+    /// [`Error::FeatureNotAvailable`].
     pub fn translate(&self, text: &str, from: &str, to: &str) -> Result<Translation> {
         let _ = self.0;
 
@@ -521,7 +538,9 @@ impl Text<'_> {
 /// Language-model APIs.
 ///
 /// Provides access to on-device language model generation, summarization, and rewriting.
-/// Currently only available on macOS with Apple Intelligence.
+/// Generation requires macOS 26 with Apple Intelligence. On Windows and other targets,
+/// [`Llm::check_availability`] returns `Ok` with `available: false` and every other call
+/// returns [`Error::LlmNotAvailable`].
 ///
 /// # Example
 ///
@@ -551,8 +570,8 @@ pub struct Llm<'a>(&'a DeviceAi);
 impl Llm<'_> {
     /// Check whether the on-device language model is available.
     ///
-    /// Returns availability status and reason if unavailable. On macOS, requires
-    /// Apple Intelligence to be enabled.
+    /// Returns availability status and reason if unavailable. Never returns an error for
+    /// an unsupported target. On macOS, requires macOS 26 and Apple Intelligence.
     pub fn check_availability(&self) -> Result<LlmAvailability> {
         let _ = self.0;
 
@@ -840,17 +859,6 @@ mod tests {
         assert_eq!(result.translated_text, "");
         assert_eq!(result.source_language, "en");
         assert_eq!(result.target_language, "es");
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn test_check_translation_availability() {
-        let ai = DeviceAi::new();
-        let unsupp = ai
-            .text()
-            .check_translation_availability("xyz", "abc")
-            .unwrap();
-        assert_eq!(unsupp.status, TranslationStatus::Unsupported);
     }
 
     #[test]

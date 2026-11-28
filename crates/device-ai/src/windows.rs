@@ -23,7 +23,17 @@ use windows::{
 // =============================================================================
 
 /// Perform speech recognition using Windows.Media.SpeechRecognition
+///
+/// Records from the default microphone. Recognition uses the default dictation grammar,
+/// which Microsoft's online speech service processes.
 pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<RecognitionResult> {
+    if !matches!(options.audio_source, None | Some(AudioSource::Microphone)) {
+        return Err(Error::FeatureNotAvailable {
+            feature: "speechRecognition from file or base64 audio on Windows (microphone only)"
+                .to_string(),
+        });
+    }
+
     let recognizer = if let Some(lang) = &options.language {
         let language = Language::CreateLanguage(&HSTRING::from(lang)).map_err(|e| {
             Error::SpeechRecognitionFailed {
@@ -44,7 +54,7 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
         let _ = timeouts.SetEndSilenceTimeout(std::time::Duration::from_secs(2).into());
     }
 
-    // Compile constraints (use default dictation)
+    // With no constraints added, this compiles the default dictation grammar
     let compile_op =
         recognizer
             .CompileConstraintsAsync()
@@ -87,7 +97,7 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
         message: format!("Failed to get text: {}", e),
     })?;
 
-    let confidence = result.RawConfidence().unwrap_or(0.9);
+    let confidence = result.RawConfidence().ok().map(|value| value as f32);
 
     // Get alternatives if available
     let mut alternatives = Vec::new();
@@ -97,7 +107,7 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
                 if let (Ok(alt_text), Ok(alt_conf)) = (alt.Text(), alt.RawConfidence()) {
                     alternatives.push(RecognitionAlternative {
                         text: alt_text.to_string(),
-                        confidence: alt_conf as f32,
+                        confidence: Some(alt_conf as f32),
                     });
                 }
             }
@@ -106,7 +116,7 @@ pub fn speech_recognize(options: RecognitionOptions) -> crate::Result<Recognitio
 
     Ok(RecognitionResult {
         text: text.to_string(),
-        confidence: confidence as f32,
+        confidence,
         is_final: true,
         alternatives,
     })
@@ -225,50 +235,25 @@ pub fn vision_recognize_text(
     image: ImageSource,
     options: OcrOptions,
 ) -> crate::Result<TextRecognitionResult> {
-    // Create OCR engine with specified language or default
-    let engine = if let Some(lang) = options.languages.first() {
-        let language = Language::CreateLanguage(&HSTRING::from(lang.as_str())).map_err(|e| {
-            Error::TextProcessingFailed {
-                message: format!("Failed to create language: {}", e),
-            }
-        })?;
+    let engine = create_ocr_engine(options.languages.first().map(String::as_str))?;
 
-        if OcrEngine::IsLanguageSupported(&language).unwrap_or(false) {
-            OcrEngine::TryCreateFromLanguage(&language).map_err(|e| {
-                Error::TextProcessingFailed {
-                    message: format!("Failed to create OCR engine: {}", e),
-                }
-            })?
-        } else {
-            OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-                Error::TextProcessingFailed {
-                    message: format!("Failed to create OCR engine: {}", e),
-                }
-            })?
-        }
-    } else {
-        OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| Error::TextProcessingFailed {
-            message: format!("Failed to create OCR engine: {}", e),
-        })?
-    };
-
-    // Load image into SoftwareBitmap
     let bitmap = load_software_bitmap(image)?;
-    let image_width = bitmap.PixelWidth().unwrap_or(1) as f32;
-    let image_height = bitmap.PixelHeight().unwrap_or(1) as f32;
+    let image_width = bitmap
+        .PixelWidth()
+        .map_err(|e| ocr_error(format!("Failed to read image width: {e}")))?
+        as f32;
+    let image_height = bitmap
+        .PixelHeight()
+        .map_err(|e| ocr_error(format!("Failed to read image height: {e}")))?
+        as f32;
 
-    // Perform OCR
     let recognize_op = engine
         .RecognizeAsync(&bitmap)
-        .map_err(|e| Error::TextProcessingFailed {
-            message: format!("Failed to start OCR: {}", e),
-        })?;
+        .map_err(|e| ocr_error(format!("Failed to start OCR: {e}")))?;
 
     let result = recognize_op
         .join()
-        .map_err(|e| Error::TextProcessingFailed {
-            message: format!("OCR failed: {}", e),
-        })?;
+        .map_err(|e| ocr_error(format!("OCR failed: {e}")))?;
 
     let full_text = result.Text().map(|s| s.to_string()).unwrap_or_default();
 
@@ -278,49 +263,31 @@ pub fn vision_recognize_text(
             if let Ok(line) = lines.GetAt(i) {
                 let line_text = line.Text().map(|s| s.to_string()).unwrap_or_default();
 
-                let mut words_in_line = Vec::new();
+                let mut word_boxes = Vec::new();
                 if let Ok(words) = line.Words() {
                     for j in 0..words.Size().unwrap_or(0) {
                         if let Ok(word) = words.GetAt(j) {
-                            let word_text = word.Text().map(|s| s.to_string()).unwrap_or_default();
                             if let Ok(rect) = word.BoundingRect() {
-                                words_in_line.push(TextLine {
-                                    text: word_text,
-                                    bounding_box: BoundingBox {
-                                        x: rect.X / image_width,
-                                        y: rect.Y / image_height,
-                                        width: rect.Width / image_width,
-                                        height: rect.Height / image_height,
-                                    },
+                                word_boxes.push(BoundingBox {
+                                    x: rect.X / image_width,
+                                    y: rect.Y / image_height,
+                                    width: rect.Width / image_width,
+                                    height: rect.Height / image_height,
                                 });
                             }
                         }
                     }
                 }
 
-                // Get bounding box from first and last word
-                let bbox = if !words_in_line.is_empty() {
-                    let first = &words_in_line[0].bounding_box;
-                    let last = &words_in_line[words_in_line.len() - 1].bounding_box;
-                    BoundingBox {
-                        x: first.x,
-                        y: first.y,
-                        width: (last.x + last.width) - first.x,
-                        height: first.height.max(last.height),
-                    }
-                } else {
-                    BoundingBox {
-                        x: 0.0,
-                        y: 0.0,
-                        width: 0.0,
-                        height: 0.0,
-                    }
-                };
+                let bounding_box = union_bounding_box(&word_boxes);
 
                 blocks.push(TextBlock {
-                    text: line_text,
-                    bounding_box: bbox,
-                    lines: words_in_line,
+                    text: line_text.clone(),
+                    bounding_box,
+                    lines: vec![TextLine {
+                        text: line_text,
+                        bounding_box,
+                    }],
                     confidence: None,
                 });
             }
@@ -333,13 +300,77 @@ pub fn vision_recognize_text(
     })
 }
 
+fn ocr_error(message: String) -> Error {
+    Error::ImageProcessingFailed { message }
+}
+
+fn create_ocr_engine(language_tag: Option<&str>) -> crate::Result<OcrEngine> {
+    let language_engine = match language_tag {
+        Some(tag) => {
+            let language = Language::CreateLanguage(&HSTRING::from(tag))
+                .map_err(|e| ocr_error(format!("Failed to create language: {e}")))?;
+
+            if OcrEngine::IsLanguageSupported(&language).unwrap_or(false) {
+                Some(
+                    OcrEngine::TryCreateFromLanguage(&language)
+                        .map_err(|e| ocr_error(format!("Failed to create OCR engine: {e}")))?,
+                )
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    match language_engine {
+        Some(engine) => Ok(engine),
+        None => OcrEngine::TryCreateFromUserProfileLanguages()
+            .map_err(|e| ocr_error(format!("Failed to create OCR engine: {e}"))),
+    }
+}
+
+/// Smallest box containing every rectangle. Right-to-left lines list their words from the
+/// right edge, so the first and last word do not bound the line.
+fn union_bounding_box(boxes: &[BoundingBox]) -> BoundingBox {
+    let Some(first) = boxes.first() else {
+        return BoundingBox {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+    };
+
+    let (mut left, mut top) = (first.x, first.y);
+    let (mut right, mut bottom) = (first.x + first.width, first.y + first.height);
+
+    for b in &boxes[1..] {
+        left = left.min(b.x);
+        top = top.min(b.y);
+        right = right.max(b.x + b.width);
+        bottom = bottom.max(b.y + b.height);
+    }
+
+    BoundingBox {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    }
+}
+
+/// Accepts `data:<mime>;base64,<payload>` as well as a bare payload, like the macOS backend.
+fn strip_data_uri_prefix(data: &str) -> &str {
+    data.rsplit_once(',').map_or(data, |(_, payload)| payload)
+}
+
 /// Load an image source into a SoftwareBitmap for Windows APIs
 fn load_software_bitmap(image: ImageSource) -> crate::Result<SoftwareBitmap> {
     use base64::Engine;
 
     let bytes = match image {
         ImageSource::Base64(b64) => base64::engine::general_purpose::STANDARD
-            .decode(&b64)
+            .decode(strip_data_uri_prefix(&b64))
             .map_err(|e| Error::ImageProcessingFailed {
                 message: format!("Invalid base64 image data: {}", e),
             })?,
@@ -434,10 +465,12 @@ pub fn get_capabilities() -> Capabilities {
         .unwrap_or_default();
 
     Capabilities {
+        // The default dictation grammar is recognized by Microsoft's online service. It needs
+        // microphone access and the "Online speech recognition" privacy setting.
         speech_recognition: FeatureStatus {
             available: speech_recognition_available,
-            on_device: true,
-            requires_permission: false,
+            on_device: false,
+            requires_permission: true,
             supported_languages: None,
         },
         speech_synthesis: FeatureStatus {
@@ -491,7 +524,7 @@ pub fn get_capabilities() -> Capabilities {
 // =============================================================================
 //
 // The Windows Phi Silica APIs (Microsoft.Windows.AI.Text) are part of the Windows
-// App SDK, which uses the `Microsoft.*` WinRT namespace. The `windows` crate v0.58
+// App SDK, which uses the `Microsoft.*` WinRT namespace. The `windows` crate
 // only covers `Windows.*` namespaces. Full implementation requires either:
 // 1. The `windows` crate adding Microsoft.Windows.AI.Text support
 // 2. Using `windows-bindgen` with Windows App SDK .winmd metadata files
